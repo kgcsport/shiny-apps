@@ -158,4 +158,19 @@ app$db_exec("UPDATE weekly_rounds SET wage_pricing_rule='pay_as_bid' WHERE id=?;
 app$db_exec("UPDATE job_posts SET active=0 WHERE round_id=?;", list(rid))
 stopifnot(nrow(app$cold_call_eligible(rid, students)) == 0L)
 
+# The try rule is also set on the Wage and bidding rules page, with that page's
+# own Save button, and nothing else about the class's prices changes.
+app$set_setting("try_pay_rule", "half")
+prices_before <- app$db_query("SELECT key, value FROM labor_settings WHERE key LIKE 'extension_%' OR key LIKE 'flex_cost%' OR key LIKE 'reweight_cost%' ORDER BY key;")
+shiny::testServer(app$server, {
+  rv$authed <- TRUE; rv$user_id <- "prof"; rv$name <- "Prof"; rv$is_admin <- TRUE; rv$admin_role <- "super_admin"
+  rv$course <- "ECON 101"; rv$section <- "01"; rv$active_course <- "ECON 101"; rv$active_section <- "01"; rv$active_sections <- "01"
+  rv$impersonating <- FALSE; session$flushReact()
+  session$setInputs(vol_clearing_rule_sel = "lowest", try_pay_rule_input = "lowest", save_vol_clearing_btn = 1L); session$flushReact()
+  stopifnot(app$try_pay_rule() == "lowest", app$try_pay(4) == 0.5)
+  session$setInputs(try_pay_rule_input = "half", save_vol_clearing_btn = 2L); session$flushReact()
+  stopifnot(app$try_pay_rule() == "half", app$try_pay(4) == 2)
+})
+stopifnot(identical(app$db_query("SELECT key, value FROM labor_settings WHERE key LIKE 'extension_%' OR key LIKE 'flex_cost%' OR key LIKE 'reweight_cost%' ORDER BY key;"), prices_before))
+
 cat("critical cold-call bidders and wage floor: PASS\n")

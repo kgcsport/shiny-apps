@@ -13660,6 +13660,9 @@ server <- function(input, output, session) {
         checkboxInput("cold_call_bidders_only_input",
                       "Draw paid cold calls only from students who bid on a cold-call job (at or below the drawn wage on random-wage dates); volunteering stays open to everyone — this course / section",
                       value = cold_call_bidders_only(), width = "100%"),
+        selectInput("try_pay_rule_input", "A fair try pays — this course / section",
+                    choices = c("Half the job's wage" = "half", "The lowest wage a draw can produce (0.5, or the floor below)" = "lowest"),
+                    selected = try_pay_rule(), width = "420px"),
         numericInput("random_wage_floor_input",
                      "Lowest wage a random-wage draw can produce (0 = no floor) — this course / section",
                      value = random_wage_floor_value(), min = 0, step = 0.5, width = "420px"),
@@ -17771,6 +17774,8 @@ server <- function(input, output, session) {
       set_scoped_setting("bid_no_anchor", if (isTRUE(input$bid_no_anchor_input)) "1" else "0")
     if (!is.null(input$cold_call_bidders_only_input))
       set_scoped_setting("cold_call_bidders_only", if (isTRUE(input$cold_call_bidders_only_input)) "1" else "0")
+    if (!is.null(input$try_pay_rule_input))
+      set_scoped_setting("try_pay_rule", if (identical(input$try_pay_rule_input, "lowest")) "lowest" else "half")
     floor_in <- suppressWarnings(as.numeric(input$random_wage_floor_input %||% NA))
     if (is.finite(floor_in) && floor_in >= 0)
       set_scoped_setting("random_wage_floor", as.character(round(floor_in * 2) / 2))
