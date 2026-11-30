@@ -115,8 +115,16 @@ dbWithTransaction(con, {
   for (table in tables) for (col in intersect(columns_of(table)$name, TEAM_COLUMNS))
     teams <- c(teams, clean(dbGetQuery(con, sprintf("SELECT DISTINCT %s AS v FROM %s;", q(col), q(table)))$v))
   teams <- sample(unique(teams))
-  for (table in tables) for (col in intersect(columns_of(table)$name, TEAM_COLUMNS)) for (i in seq_along(teams))
-    dbExecute(con, sprintf("UPDATE %s SET %s=? WHERE %s=?;", q(table), q(col), q(col)), params = list(paste("Team", i), teams[i]))
+  # Two passes. A real team may already be called "Team 2"; renaming another
+  # team to that directly would collide with it where team names must be
+  # unique. So every team first gets a placeholder no real team can have.
+  placeholder <- paste0("masked-team-placeholder-", seq_along(teams))
+  for (table in tables) for (col in intersect(columns_of(table)$name, TEAM_COLUMNS)) {
+    for (i in seq_along(teams))
+      dbExecute(con, sprintf("UPDATE %s SET %s=? WHERE %s=?;", q(table), q(col), q(col)), params = list(placeholder[i], teams[i]))
+    for (i in seq_along(teams))
+      dbExecute(con, sprintf("UPDATE %s SET %s=? WHERE %s=?;", q(table), q(col), q(col)), params = list(paste("Team", i), placeholder[i]))
+  }
   # Passwords, sign-in sessions, exam question text.
   if ("users" %in% tables && "pw_hash" %in% columns_of("users")$name) dbExecute(con, "UPDATE users SET pw_hash='';")
   if ("arcade_sessions" %in% tables) dbExecute(con, "DELETE FROM arcade_sessions;")
