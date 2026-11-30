@@ -812,6 +812,7 @@ if (!db_query("SELECT COUNT(*) n FROM token_ledger WHERE user_id='demo';")$n[1])
     db_exec("INSERT INTO token_ledger(user_id,display_name,amount,earning,source_type,source_id,note,created_at)
              VALUES(?,?,?,?,?,?,?,?);", row)
   }
+  assign_record_courses()
 }
 
 # Ensure olig tables exist
@@ -4382,12 +4383,21 @@ account_section <- function(title, hint, ..., open=FALSE) {
 # names below (letter case and outer spaces aside); a job with any other name
 # has no kind (NA). Part of a name never counts, so a renamed job is not
 # mistaken for one of these.
+# The first five are the names the app creates. The rest are names found in
+# use in the fall 2026 database (2026-11-30) and the shorter names planned for
+# spring.
 COLD_CALL_JOB_KINDS <- c(
   "cold call: answer a question"     = "answer",
   "volunteer: answer a question"     = "answer",
   "cold call: graph/answer on board" = "board",
   "volunteer: graph/answer on board" = "board",
-  "volunteer: ask a question"        = "ask")
+  "volunteer: ask a question"        = "ask",
+  "cold call: ask a question"        = "ask",
+  "cold call: answer"                = "answer",
+  "cold call: board work"            = "board",
+  "answer question"                  = "answer",
+  "board work"                       = "board",
+  "ask a question"                   = "ask")
 cold_call_kind_of <- function(job_name)
   unname(COLD_CALL_JOB_KINDS[tolower(trimws(as.character(job_name %||% "")))])
 # The names of the jobs that are an answer or board work, for SQL.

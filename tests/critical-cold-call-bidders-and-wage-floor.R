@@ -56,8 +56,11 @@ stopifnot(identical(kind(c("Cold call: graph/answer on board", "Cold call: answe
                            "Volunteer: answer a question", "Volunteer: graph/answer on board")),
                     c("board", "answer", "ask", "answer", "board")),
           identical(kind(c("  cold call: ANSWER a question ", "COLD CALL: GRAPH/ANSWER ON BOARD")), c("answer", "board")),
-          all(is.na(kind(c("Cold call: board task", "Task: answer a question", "Cold call: ask a question",
-                           "Cold call: answer", "Whiteboard monitor", "Basket of answers", "")))))
+          # Names in use in fall 2026 and the shorter spring names are on the list too.
+          identical(kind(c("Cold call: ask a question", "Cold Call: Answer", "Cold Call: Board work", "Answer question", "Board work", "Ask a question")),
+                    c("ask", "answer", "board", "answer", "board", "ask")),
+          all(is.na(kind(c("Cold call: board task", "Task: answer a question", "Cold call: answers",
+                           "Whiteboard monitor", "Basket of answers", "")))))
 # With no job of the kind by its exact name, the first cold-call job is used.
 first <- post("Cold call: board task"); second <- post("Task: answer a question")
 stopifnot(app$cold_call_post_for(rid, "answer")$id == first, app$cold_call_post_for(rid, "board")$id == first)
