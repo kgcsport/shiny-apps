@@ -76,6 +76,184 @@ unique_ci <- function(x) {
   x[!duplicated(norm_key(x))]
 }
 
+# Rich Candidate Question Fund bundles keep the student-facing prompt/exhibit
+# separate from the instructor-only answer and rubric. Image assets are
+# validated and embedded in exhibit_json during import, so one database record
+# remains the source of truth across deployments.
+exam_question_read_json <- function(path) {
+  raw <- readBin(path, "raw", n = file.info(path)$size)
+  text <- iconv(rawToChar(raw), from = "UTF-8", to = "UTF-8", sub = NA)
+  if (is.na(text)) stop(basename(path), " is not valid UTF-8.")
+  jsonlite::fromJSON(text, simplifyVector = FALSE)
+}
+
+exam_question_sha256 <- function(path)
+  digest::digest(path, algo = "sha256", file = TRUE, serialize = FALSE)
+
+exam_question_scalar <- function(value, fallback = "") {
+  if (is.null(value) || !length(value) || is.na(value[[1]])) return(fallback)
+  as.character(value[[1]])
+}
+
+exam_question_safe_entries <- function(entries) {
+  entries <- gsub("\\\\", "/", as.character(entries))
+  nzchar(entries) & !grepl("^/", entries) & !grepl("^[A-Za-z]:", entries) &
+    !vapply(strsplit(entries, "/", fixed = TRUE), function(parts) any(parts == ".."), logical(1))
+}
+
+exam_question_exhibit_json <- function(exhibit, root, question_id) {
+  if (is.null(exhibit)) return(NA_character_)
+  type <- exam_question_scalar(exhibit$type)
+  if (identical(type, "table")) {
+    columns <- unlist(exhibit$columns %||% list(), use.names = FALSE)
+    rows <- exhibit$rows %||% list()
+    if (!length(columns) || !length(rows) ||
+        any(vapply(rows, length, integer(1)) != length(columns)))
+      stop(question_id, " has an invalid table exhibit.")
+    clean <- list(
+      type = "table",
+      caption = exam_question_scalar(exhibit$caption),
+      columns = as.list(as.character(columns)),
+      rows = lapply(rows, function(row) as.list(as.character(unlist(row, use.names = FALSE)))),
+      notes = exam_question_scalar(exhibit$notes)
+    )
+  } else if (identical(type, "image")) {
+    src <- gsub("\\\\", "/", exam_question_scalar(exhibit$src))
+    if (!grepl("^assets/[A-Za-z0-9._/-]+$", src) ||
+        any(strsplit(src, "/", fixed = TRUE)[[1]] == ".."))
+      stop(question_id, " image must use a safe path inside assets/.")
+    asset <- file.path(root, src)
+    if (!file.exists(asset)) stop(question_id, " is missing image asset ", src, ".")
+    size <- file.info(asset)$size
+    if (!is.finite(size) || size <= 0 || size > 5 * 1024^2)
+      stop(question_id, " image must be between 1 byte and 5 MB.")
+    ext <- tolower(tools::file_ext(asset))
+    mime <- c(svg = "image/svg+xml", png = "image/png", jpg = "image/jpeg",
+              jpeg = "image/jpeg", webp = "image/webp")[[ext]]
+    if (is.null(mime)) stop(question_id, " uses an unsupported image type.")
+    bytes <- readBin(asset, "raw", n = size)
+    if (identical(ext, "svg")) {
+      svg <- rawToChar(bytes)
+      if (grepl("<\\s*(script|foreignObject)|\\son[a-z]+\\s*=|javascript:|data\\s*:\\s*text/html",
+                svg, ignore.case = TRUE, perl = TRUE))
+        stop(question_id, " SVG contains active content and was rejected.")
+    }
+    clean <- list(
+      type = "image",
+      data_uri = paste0("data:", mime, ";base64,", jsonlite::base64_enc(bytes)),
+      alt = exam_question_scalar(exhibit$alt),
+      caption = exam_question_scalar(exhibit$caption)
+    )
+    if (!nzchar(clean$alt)) stop(question_id, " image needs alt text.")
+  } else {
+    stop(question_id, " has an unsupported exhibit type.")
+  }
+  jsonlite::toJSON(clean, auto_unbox = TRUE, null = "null")
+}
+
+exam_question_parse_bundle <- function(zip_path) {
+  listing <- utils::unzip(zip_path, list = TRUE)
+  if (!nrow(listing) || nrow(listing) > 100L ||
+      any(!exam_question_safe_entries(listing$Name)) ||
+      any(listing$Length > 10 * 1024^2) || sum(listing$Length) > 25 * 1024^2)
+    stop("ZIP contents are unsafe or exceed the 25 MB limit.")
+  root <- tempfile("exam-question-bank-")
+  dir.create(root)
+  on.exit(unlink(root, recursive = TRUE), add = TRUE)
+  utils::unzip(zip_path, exdir = root)
+  public_name <- "exam-question-bank.public.json"
+  answer_name <- "exam-question-bank.answers.json"
+  manifest_name <- "exam-question-bank.manifest.json"
+  required <- c(public_name, answer_name, manifest_name)
+  if (!all(file.exists(file.path(root, required))))
+    stop("ZIP must contain ", paste(required, collapse = ", "), " at its top level.")
+  public <- exam_question_read_json(file.path(root, public_name))
+  answers <- exam_question_read_json(file.path(root, answer_name))
+  manifest <- exam_question_read_json(file.path(root, manifest_name))
+  if (!identical(exam_question_scalar(public$bank_id), exam_question_scalar(answers$bank_id)) ||
+      !identical(exam_question_scalar(public$bank_id), exam_question_scalar(manifest$bank_id)))
+    stop("Public questions, answers, and manifest have different bank IDs.")
+  for (name in c(public_name, answer_name)) {
+    expected <- tolower(exam_question_scalar(manifest$files[[name]]))
+    if (!grepl("^[0-9a-f]{64}$", expected) ||
+        !identical(expected, exam_question_sha256(file.path(root, name))))
+      stop(name, " does not match the manifest hash.")
+  }
+  questions <- public$questions %||% list()
+  answer_rows <- answers$answers %||% list()
+  ids <- vapply(questions, function(q) exam_question_scalar(q$id), character(1))
+  answer_ids <- vapply(answer_rows, function(a) exam_question_scalar(a$id), character(1))
+  if (!length(ids) || any(!nzchar(ids)) || anyDuplicated(ids) ||
+      any(!ids %in% answer_ids) || anyDuplicated(answer_ids))
+    stop("Question IDs must be unique and each needs one answer entry.")
+  answer_by_id <- setNames(answer_rows, answer_ids)
+  rows <- lapply(seq_along(questions), function(i) {
+    question <- questions[[i]]
+    id <- ids[i]
+    answer <- answer_by_id[[id]]
+    prompt <- exam_question_scalar(question$prompt_markdown)
+    if (!nzchar(trimws(prompt)) || !nzchar(trimws(exam_question_scalar(answer$model_answer))))
+      stop(id, " is missing prompt or model-answer text.")
+    rubric <- answer$rubric %||% list()
+    if (!all(c("full_credit", "partial_credit", "no_credit") %in% names(rubric)))
+      stop(id, " rubric needs full_credit, partial_credit, and no_credit.")
+    list(
+      text = prompt,
+      topic = paste(unlist(question$topics %||% list(), use.names = FALSE), collapse = ", "),
+      tier = exam_question_scalar(question$tier),
+      exhibit_json = exam_question_exhibit_json(question$exhibit, root, id),
+      model_answer = exam_question_scalar(answer$model_answer),
+      rubric_json = jsonlite::toJSON(rubric, auto_unbox = TRUE, null = "null"),
+      bank_id = exam_question_scalar(public$bank_id),
+      bank_question_id = id,
+      order = suppressWarnings(as.integer(question$order %||% i))
+    )
+  })
+  list(bank_id = exam_question_scalar(public$bank_id),
+       title = exam_question_scalar(public$title), rows = rows)
+}
+
+flex_question_exhibit_ui <- function(exhibit_json) {
+  exhibit_json <- as.character(exhibit_json %||% "")
+  if (!length(exhibit_json) || is.na(exhibit_json[1]) || !nzchar(exhibit_json[1])) return(NULL)
+  exhibit <- tryCatch(jsonlite::fromJSON(exhibit_json[1], simplifyVector = FALSE),
+                      error = function(e) NULL)
+  if (is.null(exhibit)) return(NULL)
+  caption <- exam_question_scalar(exhibit$caption)
+  if (identical(exam_question_scalar(exhibit$type), "table")) {
+    columns <- unlist(exhibit$columns %||% list(), use.names = FALSE)
+    rows <- exhibit$rows %||% list()
+    table_ui <- tags$table(class = "table table-sm table-bordered fq-table",
+      tags$thead(tags$tr(lapply(columns, tags$th))),
+      tags$tbody(lapply(rows, function(row)
+        tags$tr(lapply(unlist(row, use.names = FALSE), tags$td)))))
+    return(tags$figure(class = "fq-exhibit",
+      if (nzchar(caption)) tags$figcaption(caption),
+      tags$div(class = "table-responsive", table_ui),
+      if (nzchar(exam_question_scalar(exhibit$notes)))
+        tags$p(class = "fq-exhibit-note", exam_question_scalar(exhibit$notes))))
+  }
+  if (identical(exam_question_scalar(exhibit$type), "image")) {
+    src <- exam_question_scalar(exhibit$data_uri)
+    if (!grepl("^data:image/(svg\\+xml|png|jpeg|webp);base64,", src)) return(NULL)
+    return(tags$figure(class = "fq-exhibit",
+      if (nzchar(caption)) tags$figcaption(caption),
+      tags$img(class = "fq-image", src = src, alt = exam_question_scalar(exhibit$alt))))
+  }
+  NULL
+}
+
+flex_question_rubric_ui <- function(model_answer, rubric_json) {
+  rubric <- tryCatch(jsonlite::fromJSON(as.character(rubric_json %||% ""), simplifyVector = FALSE),
+                     error = function(e) list())
+  tags$div(class = "fq-answer-key",
+    tags$p(tags$strong("Model answer: "), as.character(model_answer %||% "")),
+    tags$dl(
+      tags$dt("Full credit"), tags$dd(exam_question_scalar(rubric$full_credit, "—")),
+      tags$dt("Partial credit"), tags$dd(exam_question_scalar(rubric$partial_credit, "—")),
+      tags$dt("No credit"), tags$dd(exam_question_scalar(rubric$no_credit, "—"))))
+}
+
 policy_rubric_catalog <- function() {
   make_component <- function(label, gradebook_pattern, criteria) {
     criteria <- as.data.frame(do.call(rbind, criteria), stringsAsFactors = FALSE)
@@ -722,6 +900,12 @@ ensure_column("flex_questions", "pool_size INTEGER")
 # gradebook item has no key and is grouped by its tag.
 ensure_column("flex_questions", "exam_item_key TEXT")
 ensure_column("flex_questions", "section TEXT")
+ensure_column("flex_questions", "exhibit_json TEXT")
+ensure_column("flex_questions", "model_answer TEXT")
+ensure_column("flex_questions", "rubric_json TEXT")
+ensure_column("flex_questions", "bank_id TEXT")
+ensure_column("flex_questions", "bank_question_id TEXT")
+ensure_column("flex_questions", "tier TEXT")
 db_exec("CREATE TABLE IF NOT EXISTS flex_question_contributions(
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   question_id    INTEGER NOT NULL,
@@ -3760,6 +3944,15 @@ body.tutorial-off .tab-howto, body.tutorial-off .tutorial-note { display:none !i
 .spend-card-foot  { margin-top: .5rem; }
 .spend-form-box { background: #fff; border: 1px solid #e0e0e0; border-radius: 10px;
                   padding: 1.1rem 1.2rem; margin-bottom: .5rem; }
+.fq-exhibit { margin:.75rem 0 .25rem; padding:.75rem; border:1px solid #ddd;
+              border-radius:8px; background:#fff; text-align:center; }
+.fq-exhibit figcaption { font-weight:600; margin-bottom:.55rem; }
+.fq-image { display:block; max-width:100%; max-height:520px; height:auto; margin:0 auto; }
+.fq-table { margin:0 auto; text-align:left; background:#fff; }
+.fq-exhibit-note { color:#666; font-size:.82rem; margin:.45rem 0 0; text-align:left; }
+.fq-answer-key { margin-top:.6rem; padding:.65rem .8rem; background:#f8f9fa;
+                 border-left:4px solid #951829; font-size:.84rem; }
+.fq-answer-key dl { margin-bottom:0; }
 .pg-bar-wrap { background: #f0f0f0; border-radius: 999px; height: 8px;
                margin: .35rem 0 .55rem; overflow: hidden; }
 .pg-bar-fill { background: #1a6e3c; height: 100%; border-radius: 999px; }
@@ -6290,6 +6483,7 @@ server <- function(input, output, session) {
     questions <- tryCatch(db_query(
       "SELECT fq.id, fq.question_text, fq.order_index, COALESCE(fq.active,1) AS active, fq.exam_tag, fq.course,
               fq.topic,fq.draw_group,fq.draw_count,fq.pool_size,
+              fq.exhibit_json,fq.model_answer,fq.rubric_json,fq.bank_id,fq.bank_question_id,fq.tier,
               TRIM(COALESCE(fq.exam_item_key,'')) AS exam_item_key, TRIM(COALESCE(fq.section,'')) AS section
        FROM flex_questions fq
        WHERE (?='' OR trim(COALESCE(fq.course,''))='' OR LOWER(fq.course)=LOWER(?))
@@ -8269,7 +8463,8 @@ server <- function(input, output, session) {
                                 i,fund$unlocked$topic[i] %||% "Topic unspecified",
                                 fund$unlocked$draw_group[i] %||% "—",chance))
                     },
-                    tags$p(style = "margin:.2rem 0 0;", fund$unlocked$question_text[i]))
+                    tags$p(style = "margin:.2rem 0 0;", fund$unlocked$question_text[i]),
+                    flex_question_exhibit_ui(fund$unlocked$exhibit_json[i]))
               })
             )
           }
@@ -12127,69 +12322,128 @@ server <- function(input, output, session) {
     req(rv$is_admin)
     f <- input$upload_flex_questions
     if (is.null(f)) { showNotification("Choose a file first.", type = "error"); return() }
-    ext          <- tolower(tools::file_ext(f$name))
-    batch_etag   <- trimws(input$upload_fq_exam %||% "")
+    ext <- tolower(tools::file_ext(f$name))
+    batch_etag <- trimws(input$upload_fq_exam %||% "")
+    batch_section <- trimws(input$upload_fq_section %||% "")
+    bundle_title <- ""
     parsed <- tryCatch({
-      if (ext == "csv") {
-        # Read as text so a section such as 01 is not turned into the number 1.
-        df  <- read.csv(f$datapath, stringsAsFactors = FALSE, colClasses = "character")
-        col <- intersect(c("question_text","question","text"), names(df))
-        if (!length(col)) stop("CSV must have a 'question_text' column.")
-        etag_col <- intersect(c("exam_tag","exam"),names(df))
-        field <- function(name,default=NA) if(name %in% names(df)) df[[name]] else rep(default,nrow(df))
+      if (ext == "zip") {
+        bundle <- exam_question_parse_bundle(f$datapath)
+        bundle_title <- bundle$title
+        rows <- bundle$rows
+        field <- function(name, default = NA_character_)
+          vapply(rows, function(row) row[[name]] %||% default, default)
         list(
-          texts=df[[col[1]]],
-          tags=if(length(etag_col)) df[[etag_col[1]]] else rep(NA_character_,nrow(df)),
-          topics=field("topic",NA_character_),
-          groups=field("draw_group",NA_character_),
-          draw_counts=field("draw_count",NA_integer_),
-          pool_sizes=field("pool_size",NA_integer_),
-          sections=field("section",NA_character_)
+          texts = field("text"),
+          tags = rep(NA_character_, length(rows)),
+          topics = field("topic"),
+          groups = rep(NA_character_, length(rows)),
+          draw_counts = rep(NA_integer_, length(rows)),
+          pool_sizes = rep(NA_integer_, length(rows)),
+          sections = rep(NA_character_, length(rows)),
+          exhibits = field("exhibit_json"),
+          model_answers = field("model_answer"),
+          rubrics = field("rubric_json"),
+          bank_ids = field("bank_id"),
+          bank_question_ids = field("bank_question_id"),
+          tiers = field("tier")
+        )
+      } else if (ext == "csv") {
+        # Read as UTF-8 text so section 01 is not converted to 1 and smart
+        # punctuation is preserved consistently.
+        df <- read.csv(f$datapath, stringsAsFactors = FALSE, colClasses = "character",
+                       fileEncoding = "UTF-8")
+        col <- intersect(c("question_text", "question", "text"), names(df))
+        if (!length(col)) stop("CSV must have a 'question_text' column.")
+        etag_col <- intersect(c("exam_tag", "exam"), names(df))
+        field <- function(name, default = NA_character_)
+          if (name %in% names(df)) df[[name]] else rep(default, nrow(df))
+        list(
+          texts = df[[col[1]]],
+          tags = if (length(etag_col)) df[[etag_col[1]]] else rep(NA_character_, nrow(df)),
+          topics = field("topic"),
+          groups = field("draw_group"),
+          draw_counts = field("draw_count"),
+          pool_sizes = field("pool_size"),
+          sections = field("section"),
+          exhibits = rep(NA_character_, nrow(df)),
+          model_answers = rep(NA_character_, nrow(df)),
+          rubrics = rep(NA_character_, nrow(df)),
+          bank_ids = rep(NA_character_, nrow(df)),
+          bank_question_ids = rep(NA_character_, nrow(df)),
+          tiers = rep(NA_character_, nrow(df))
         )
       } else {
-        raw <- readLines(f$datapath,warn=FALSE)
+        raw <- readLines(f$datapath, warn = FALSE, encoding = "UTF-8")
         txts <- trimws(raw[nzchar(trimws(raw))])
-        list(texts=txts,tags=rep(NA_character_,length(txts)),
-             topics=rep(NA_character_,length(txts)),groups=rep(NA_character_,length(txts)),
-             draw_counts=rep(NA_integer_,length(txts)),pool_sizes=rep(NA_integer_,length(txts)),
-             sections=rep(NA_character_,length(txts)))
+        list(
+          texts = txts, tags = rep(NA_character_, length(txts)),
+          topics = rep(NA_character_, length(txts)),
+          groups = rep(NA_character_, length(txts)),
+          draw_counts = rep(NA_integer_, length(txts)),
+          pool_sizes = rep(NA_integer_, length(txts)),
+          sections = rep(NA_character_, length(txts)),
+          exhibits = rep(NA_character_, length(txts)),
+          model_answers = rep(NA_character_, length(txts)),
+          rubrics = rep(NA_character_, length(txts)),
+          bank_ids = rep(NA_character_, length(txts)),
+          bank_question_ids = rep(NA_character_, length(txts)),
+          tiers = rep(NA_character_, length(txts))
+        )
       }
-    }, error = function(e) { showNotification(paste("Error:", e$message), type = "error"); NULL })
+    }, error = function(e) {
+      showNotification(paste("Upload failed:", conditionMessage(e)), type = "error",
+                       duration = NULL)
+      NULL
+    })
     if (is.null(parsed)) return()
-    keep  <- nzchar(trimws(parsed$texts))
-    texts <- parsed$texts[keep]
+    keep <- nzchar(trimws(as.character(parsed$texts)))
+    texts <- as.character(parsed$texts[keep])
     etags <- parsed$tags[keep]
     topics <- parsed$topics[keep]
     groups <- parsed$groups[keep]
     draw_counts <- suppressWarnings(as.integer(parsed$draw_counts[keep]))
     pool_sizes <- suppressWarnings(as.integer(parsed$pool_sizes[keep]))
+    exhibits <- parsed$exhibits[keep]
+    model_answers <- parsed$model_answers[keep]
+    rubrics <- parsed$rubrics[keep]
+    bank_ids <- parsed$bank_ids[keep]
+    bank_question_ids <- parsed$bank_question_ids[keep]
+    tiers <- parsed$tiers[keep]
     invalid_draw <- (!is.na(draw_counts) | !is.na(pool_sizes)) &
       (is.na(draw_counts) | is.na(pool_sizes) | draw_counts < 1L |
        pool_sizes < 1L | draw_counts > pool_sizes)
     if (any(invalid_draw)) {
       showNotification("Each probability row needs draw_count and pool_size with 1 <= draw_count <= pool_size.",
-                       type="error")
+                       type = "error")
       return()
     }
     if (!length(texts)) { showNotification("No questions found in file.", type = "warning"); return() }
-    # Every exam named must be an item in this course's gradebook, and every
+
+    # Every named exam must be an item in this course's gradebook, and every
     # section one of this class's. Nothing is saved from a file that fails.
     clean <- function(x) { x <- trimws(as.character(x)); ifelse(is.na(x), "", x) }
-    exam_names <- clean(etags); exam_names[!nzchar(exam_names)] <- batch_etag
-    catalog <- tryCatch(manual_grade_catalog(), error=function(e) data.frame(assignment=character(0), item_key=character(0)))
+    exam_names <- clean(etags)
+    exam_names[!nzchar(exam_names)] <- batch_etag
+    catalog <- tryCatch(manual_grade_catalog(),
+                        error = function(e) data.frame(assignment = character(0), item_key = character(0)))
     exam_keys <- ifelse(nzchar(exam_names), gradebook_key_of(exam_names), "")
     bad_exam <- which(nzchar(exam_names) & !exam_keys %in% catalog$item_key)
     if (length(bad_exam)) {
-      showNotification(sprintf("Not uploaded. These rows name an exam that is not in this course's gradebook: %s. Gradebook items: %s.",
-                               paste(sprintf("row %d (%s)", bad_exam, exam_names[bad_exam]), collapse = ", "),
-                               paste(catalog$assignment, collapse = ", ")), type = "error", duration = NULL)
+      showNotification(sprintf(
+        "Not uploaded. These rows name an exam that is not in this course's gradebook: %s. Gradebook items: %s.",
+        paste(sprintf("row %d (%s)", bad_exam, exam_names[bad_exam]), collapse = ", "),
+        paste(catalog$assignment, collapse = ", ")), type = "error", duration = NULL)
       return()
     }
     sections <- clean(parsed$sections[keep])
+    sections[!nzchar(sections)] <- batch_section
     bad_section <- which(nzchar(sections) & !norm_key(sections) %in% norm_key(scoped_sections()))
     if (length(bad_section)) {
-      showNotification(sprintf("Not uploaded. These rows name a section that is not in the selected class: %s.",
-                               paste(sprintf("row %d (%s)", bad_section, sections[bad_section]), collapse = ", ")), type = "error", duration = NULL)
+      showNotification(sprintf(
+        "Not uploaded. These rows name a section that is not in the selected class: %s.",
+        paste(sprintf("row %d (%s)", bad_section, sections[bad_section]), collapse = ", ")),
+        type = "error", duration = NULL)
       return()
     }
     if (isTRUE(input$fq_replace_all)) db_exec(
@@ -12197,23 +12451,34 @@ server <- function(input, output, session) {
       list(scoped_course()))
     max_idx <- tryCatch(db_query(
       "SELECT COALESCE(MAX(order_index),0) n FROM flex_questions WHERE trim(COALESCE(course,''))='' OR LOWER(course)=LOWER(?);",
-      list(scoped_course()))$n[1], error=function(e)0L)
+      list(scoped_course()))$n[1], error = function(e) 0L)
     base_idx <- as.integer(max_idx %||% 0L)
+    # Existing automated CSV/text clients had no activation control and retain
+    # their prior active-on-upload behavior. The instructor UI defaults rich
+    # imports to inactive for review.
+    activate_upload <- if (is.null(input$fq_activate_upload)) TRUE else isTRUE(input$fq_activate_upload)
     for (i in seq_along(texts)) {
-      # Stored under the gradebook item's own name and key.
-      tag <- if (nzchar(exam_keys[i])) catalog$assignment[match(exam_keys[i], catalog$item_key)] else NA_character_
+      tag <- if (nzchar(exam_keys[i]))
+        catalog$assignment[match(exam_keys[i], catalog$item_key)] else NA_character_
       db_exec(
         "INSERT INTO flex_questions(
-           question_text,order_index,exam_tag,exam_item_key,section,course,topic,draw_group,draw_count,pool_size)
-         VALUES(?,?,?,?,?,?,?,?,?,?);",
-        list(texts[i],base_idx+i,tag,if (nzchar(exam_keys[i])) exam_keys[i] else NA_character_,
-             if (nzchar(sections[i])) sections[i] else NA_character_,scoped_course(),
-             if(!is.na(topics[i]) && nzchar(trimws(topics[i]))) trimws(topics[i]) else NA_character_,
-             if(!is.na(groups[i]) && nzchar(trimws(groups[i]))) trimws(groups[i]) else NA_character_,
-             draw_counts[i],pool_sizes[i]))
+           question_text,order_index,active,exam_tag,exam_item_key,section,course,topic,
+           draw_group,draw_count,pool_size,exhibit_json,model_answer,rubric_json,
+           bank_id,bank_question_id,tier)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
+        list(texts[i], base_idx + i, as.integer(activate_upload), tag,
+             if (nzchar(exam_keys[i])) exam_keys[i] else NA_character_,
+             if (nzchar(sections[i])) sections[i] else NA_character_, scoped_course(),
+             if (!is.na(topics[i]) && nzchar(trimws(topics[i]))) trimws(topics[i]) else NA_character_,
+             if (!is.na(groups[i]) && nzchar(trimws(groups[i]))) trimws(groups[i]) else NA_character_,
+             draw_counts[i], pool_sizes[i], exhibits[i], model_answers[i], rubrics[i],
+             bank_ids[i], bank_question_ids[i], tiers[i]))
     }
     rv$flex_ver <- rv$flex_ver + 1L
-    showNotification(sprintf("Uploaded %d questions.", length(texts)), type = "message")
+    detail <- if (nzchar(bundle_title)) paste0(" from “", bundle_title, "”") else ""
+    state <- if (activate_upload) "active" else "inactive for review"
+    showNotification(sprintf("Uploaded %d exam questions%s (%s).", length(texts), detail, state),
+                     type = "message", duration = NULL)
   })
 
   # quick_award_btn removed — use Settings → Token Admin for awards
@@ -14309,7 +14574,7 @@ server <- function(input, output, session) {
       cur_schedule <- tryCatch(flex_cost_schedule_for_scope(),
                                error=function(e)"2,4,6,8,10")
       wrap_spending(tagList(
-        tags$h6(style = "font-weight:700;color:#951829;margin-top:.5rem;", "Flex Questions"),
+        tags$h6(style = "font-weight:700;color:#951829;margin-top:.5rem;", "Exam questions · Candidate Question Fund"),
         tags$p(style = "color:#555;font-size:.85rem;",
                sprintf("Question text is shared within %s; funding and reveals apply only to the selected section scope: %s.",
                        if (nzchar(scope_course)) scope_course else "the selected class",
@@ -14403,8 +14668,17 @@ server <- function(input, output, session) {
               is_active <- isTRUE(as.integer(r$active %||% 1L) == 1L)
               tags$tr(
                 tags$td(style = "color:#888;width:2rem;", i),
-                tags$td(style = "font-size:.85rem;max-width:22rem;word-break:break-word;",
-                        r$question_text %||% ""),
+                tags$td(style = "font-size:.85rem;max-width:28rem;word-break:break-word;",
+                        r$question_text %||% "",
+                        flex_question_exhibit_ui(r$exhibit_json),
+                        if (nzchar(as.character(r$model_answer %||% "")))
+                          tags$details(
+                            tags$summary(style="cursor:pointer;color:#951829;font-weight:600;",
+                                         "Instructor answer & rubric"),
+                            flex_question_rubric_ui(r$model_answer, r$rubric_json)),
+                        if (nzchar(as.character(r$bank_question_id %||% "")))
+                          tags$small(style="color:#888;",
+                                     paste(r$bank_id %||% "", r$bank_question_id, sep=" · "))),
                 tags$td(style = "font-size:.82rem;color:#555;",r$topic %||% "—"),
                 tags$td(style = "font-size:.82rem;white-space:nowrap;",
                         if (is.finite(as.numeric(r$draw_count)) &&
@@ -14465,16 +14739,20 @@ server <- function(input, output, session) {
 
         # Upload
         tags$hr(),
-        tags$h6(style = "font-weight:700;", "Upload Questions"),
+        tags$h6(style = "font-weight:700;", "Upload exam-question bank"),
         tags$p(style = "color:#555;font-size:.85rem;",
-               "Upload a plain-text file (one question per non-empty line) or a CSV with question_text plus optional exam, section, topic, draw_group, draw_count, and pool_size columns. An exam must be the name of an item in this course's gradebook; a section, if given, limits the question to that section."),
+               "Upload one Candidate Question Fund ZIP to include prompts, tables/graphs, and private model answers/rubrics. Plain text and CSV remain supported; CSV may include question_text plus optional exam, section, topic, draw_group, draw_count, and pool_size columns."),
+        tags$p(style = "color:#666;font-size:.8rem;",
+               "ZIP graphs are validated and stored with their questions. You can review everything in the Questions table above before activating the batch; answer keys and rubrics are visible only here in instructor settings."),
         fileInput("upload_flex_questions", NULL,
-                  accept = c(".txt", ".md", ".csv", ".yaml", ".yml"),
+                  accept = c(".zip", ".txt", ".md", ".csv"),
                   buttonLabel = "Browse…", placeholder = "No file chosen"),
-        textInput("upload_fq_exam", "Apply exam tag to all uploaded questions (optional):",
-                  placeholder = "e.g. Final — overridden by CSV's exam_tag column"),
-        checkboxInput("fq_replace_all", "Replace all existing questions", value = FALSE),
-        actionButton("upload_flex_questions_btn", "Upload", class = "btn btn-sm btn-primary")
+        selectInput("upload_fq_exam", "Exam for uploaded questions (optional):",
+                    choices = flex_exam_choices()),
+        selectInput("upload_fq_section", "Available to:", choices = flex_section_choices()),
+        checkboxInput("fq_activate_upload", "Activate uploaded questions immediately", value = FALSE),
+        checkboxInput("fq_replace_all", "Deactivate all existing questions when this upload succeeds", value = FALSE),
+        actionButton("upload_flex_questions_btn", "Upload questions", class = "btn btn-sm btn-primary")
       ))
 
     } else if (act == "policy_rubrics") {

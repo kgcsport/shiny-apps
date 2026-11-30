@@ -30,7 +30,6 @@ if (!length(shared_sqlite)) {
 shared_sqlite <- shared_sqlite[[1]]
 source(shared_sqlite)
 source(file.path(dirname(shared_sqlite), "demo_login.R"))
-source(file.path(this_dir, "short_answer_bank.R"))
 
 `%||%` <- function(a, b) if (!is.null(a) && !is.na(a) && nzchar(as.character(a))) a else b
 logf   <- function(...) cat(format(Sys.time()), "-", paste(...), "\n", file = stderr())
@@ -249,8 +248,6 @@ init_db <- function() {
     submitted_at TEXT DEFAULT (CURRENT_TIMESTAMP),
     status       TEXT DEFAULT 'pending'
   );")
-
-  short_answer_bank_init(db_exec)
 }
 init_db()
 
@@ -417,20 +414,6 @@ quiz_css <- HTML("
   .score-chip { background:#641A2B; color:#fff; border-radius:12px;
                 padding:3px 12px; font-size:0.9em; font-weight:600; margin-right:10px; }
   .big-count  { font-size:3em; font-weight:700; color:#951829; line-height:1; }
-  .sa-shell { max-width:820px; padding:16px 0 32px; }
-  .sa-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; }
-  .sa-progress { color:#777; font-size:.9em; }
-  .sa-exhibit { margin:18px 0; padding:12px; background:#fff; border:1px solid #ddd;
-                border-radius:8px; text-align:center; }
-  .sa-exhibit figcaption { font-weight:600; margin-bottom:10px; }
-  .sa-image { display:block; max-width:100%; max-height:520px; height:auto; margin:0 auto; }
-  .sa-table { margin:0 auto; text-align:left; background:#fff; }
-  .sa-note, .sa-instruction { color:#666; font-size:.9em; margin-top:8px; }
-  .sa-rubric { margin-top:12px; padding:12px 16px; background:#f8f9fa;
-               border-left:4px solid #951829; }
-  .sa-rubric p { margin:6px 0; }
-  .sa-preview-item { margin:8px 0; padding:8px; border:1px solid #ddd; border-radius:6px; }
-  .sa-preview-item > summary { cursor:pointer; font-weight:600; }
 ")
 
 shared_auth_js <- tags$script(HTML("
@@ -487,8 +470,6 @@ server <- function(input, output, session) {
                        is_admin = FALSE, my_q = 1L, payout_version = 0L,
                        auth_redirected = FALSE)
 
-  short_answer_bank_server(input, output, session, rv, db_query, db_exec, app_data_dir())
-
   output$demo_banner <- renderUI(demo_banner_ui(.is_demo, rv$is_admin))
 
   # ── Auth ────────────────────────────────────────────────────────────────────
@@ -497,7 +478,6 @@ server <- function(input, output, session) {
 
     tabs <- list(
       tabPanel("My Answer",        uiOutput("link_ui"), uiOutput("alias_ui"), uiOutput("student_panel")),
-      tabPanel("Short Answers",    short_answer_bank_tab_ui()),
       tabPanel("Leaderboard",      uiOutput("display_panel")),
       tabPanel("Submit Question",  uiOutput("submit_q_panel"))
     )
@@ -1011,8 +991,6 @@ server <- function(input, output, session) {
       uiOutput("upload_preview_ui"),
       tags$p(style = "font-size:0.85em; color:#888;",
              "Loading a new bank resets to Q1 and clears all student responses."),
-
-      short_answer_bank_admin_ui(),
 
       tags$hr(),
       tags$h5("Pending Submissions"),
