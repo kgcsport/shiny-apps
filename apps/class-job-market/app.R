@@ -2490,6 +2490,13 @@ PRICE_FORMULA_LABELS <- c(
   preview_gain = "Percent of a question's credit a preview adds",
   decline = "How slowly a revealed question's chance falls (larger = slower)",
   reweight_gap = "Reweighting: assumed score gap between the two categories (percent)")
+# Exam questions keep their own system: each question's draw chance (so many
+# drawn from a group) and the class's or exam's own price schedule, set on the
+# Exam questions page. The Economy panel neither asks for the exam facts nor
+# changes question prices (Kyle, 2026-11-30). The arithmetic for them stays in
+# price_formula() for analysis.
+PRICE_FORMULA_EXAM_FACTS <- c("final_weight", "question_share", "exam_questions", "exam_answer", "questions_posted", "preview_gain", "decline")
+price_formula_panel_facts <- function() setdiff(names(PRICE_FORMULA_DEFAULTS), PRICE_FORMULA_EXAM_FACTS)
 price_formula_params <- function() {
   saved <- tryCatch(jsonlite::fromJSON(resolve_setting("price_formula_params", "{}", with_scope = TRUE)$value),
                     error = function(e) list())
@@ -11850,8 +11857,8 @@ server <- function(input, output, session) {
       tags$h6(style = "font-weight:700;", "Spending"),
       fluidRow(column(4, numericInput("pf_rate", PRICE_FORMULA_LABELS[["rate"]], value = p$rate, min = 0, step = 1, width = "100%"))),
       tags$details(style = "margin-bottom:.6rem;",
-        tags$summary(style = "cursor:pointer;font-size:.88rem;color:#555;", "Course facts and exam assumptions"),
-        fluidRow(lapply(setdiff(names(PRICE_FORMULA_LABELS), "rate"), function(name) column(4,
+        tags$summary(style = "cursor:pointer;font-size:.88rem;color:#555;", "Course facts"),
+        fluidRow(lapply(setdiff(price_formula_panel_facts(), "rate"), function(name) column(4,
           numericInput(paste0("pf_", name), PRICE_FORMULA_LABELS[[name]], value = p[[name]], min = 0, step = 1, width = "100%"))))),
       checkboxInput("pf_reweight_by_gain",
                     "Reweighting: charge each student for their own grade gain when that is more than the standard price — this course / section",
@@ -11863,13 +11870,13 @@ server <- function(input, output, session) {
              "Choose this before any question is funded. Contributions already made stay with the pool they were made in."),
       uiOutput("price_formula_preview"),
       actionButton("apply_price_formula_btn", "Apply", class = "btn btn-sm btn-primary",
-                   onclick = "if(!confirm('Apply these numbers to this class? This replaces its wage limit, full-credit points, volunteer wage, pay for a try and perk prices.')) return false;"))
+                   onclick = "if(!confirm('Apply these numbers to this class? This replaces its wage limit, full-credit points, volunteer wage, pay for a try, and its extension and reweight prices. Exam question prices are not changed.')) return false;"))
   })
   output$price_formula_preview <- renderUI({
     req(rv$is_admin)
     rv$settings_ver
     p <- price_formula_params()
-    for (name in names(p)) { typed <- suppressWarnings(as.numeric(input[[paste0("pf_", name)]])); if (length(typed) == 1L && is.finite(typed) && typed > 0) p[[name]] <- typed }
+    for (name in price_formula_panel_facts()) { typed <- suppressWarnings(as.numeric(input[[paste0("pf_", name)]])); if (length(typed) == 1L && is.finite(typed) && typed > 0) p[[name]] <- typed }
     pool <- input$pf_question_pool %||% (if (flex_pool_is_course()) "course" else "section")
     roster <- tryCatch(db_query(
       "SELECT user_id,course,section FROM users WHERE COALESCE(active,1)=1 AND COALESCE(is_admin,0)=0 AND COALESCE(is_demo,0)=0;"),
@@ -11884,12 +11891,12 @@ server <- function(input, output, session) {
     amount <- function(x) if (length(x) == 1L && is.finite(x)) fmt_token_amount(x) else "not set"
     extension_now <- extension_pricing_settings()
     reweight_now <- vapply(1:5, function(n) now(as.numeric(rw_cost_for_n(n))), numeric(1))
-    question_now <- vapply(shown$k, function(k) now(as.numeric(question_cost_for_n(k, flex_cost_schedule_for_scope(), size))), numeric(1))
+    question_now <- vapply(1:4, function(k) now(as.numeric(question_cost_for_n(k, flex_cost_schedule_for_scope(), size))), numeric(1))
     charged <- function(text) tags$div(style = "color:#8a6d3b;font-size:.85rem;", tags$b("Charged now: "), text)
     tagList(
       div(class = "alert alert-warning", style = "font-size:.86rem;",
           tags$b("The prices below are a proposal, not what students pay. "),
-          "Nothing here is charged until you press Apply. Today each perk's price is set on its own page under \"What students can spend tokens on\"; the \"Charged now\" lines show those. Economy settings is planned to become the one place where all of this is set."),
+          "Nothing here is charged until you press Apply. Today each perk's price is set on its own page under \"What students can spend tokens on\"; the \"Charged now\" lines show those. Economy settings is planned to become the one place where extension and reweight prices are set; exam questions keep their own page."),
       tags$p(tags$b(sprintf("Rate: %s points per percentage point of course grade.", format(round(f$rate, 2), nsmall = 0)))),
       tags$ul(
         tags$li(sprintf("Extension: %s points per hour (%s for 24 hours), on any problem set.",
@@ -11898,21 +11905,15 @@ server <- function(input, output, session) {
                                 amount(now(extension_cost_for_hours(48, extension_now)))))),
         tags$li(sprintf("Reweighting: %s points per percentage point of weight moved.", format(round(f$reweight_per_point, 2))),
                 charged(sprintf("%s in total for 1 to 5 points of weight.", paste(vapply(reweight_now, amount, character(1)), collapse = ", ")))),
-        tags$li(sprintf("Exam questions, pooled %s: %d students share each price below.",
-                        if (identical(pool, "course")) "across the course" else "by section", size))),
-      tags$table(class = "table table-sm", style = "max-width:620px;",
-        tags$thead(tags$tr(tags$th("Question"), tags$th("Chance it appears"), tags$th("Known on exam"), tags$th("Pool price"),
-                           tags$th(style = "color:#8a6d3b;", "Charged now"))),
-        tags$tbody(lapply(seq_len(nrow(shown)), function(i) tags$tr(
-          tags$td(shown$k[i]), tags$td(sprintf("%.0f%%", 100 * shown$chance[i])),
-          tags$td(sprintf("%.1f", shown$known_on_exam[i])), tags$td(shown$section_price[i]),
-          tags$td(style = "color:#8a6d3b;", amount(question_now[i])))))),
-      tags$p(style = "color:#777;font-size:.8rem;", "\"Charged now\" for questions uses the class's schedule; an exam with its own schedule is priced by that."))
+        tags$li("Exam questions are not set here. They keep their draw chances and their own price schedule (Exam questions page).",
+                charged(sprintf("%s for the first four reveals, with %d students sharing each (pooled %s).",
+                                paste(vapply(question_now, amount, character(1)), collapse = ", "), size,
+                                if (identical(pool, "course")) "across the course" else "by section")))))
   })
   observeEvent(input$apply_price_formula_btn, {
     req(rv$is_admin, !rv$impersonating)
     p <- price_formula_params()
-    for (name in names(p)) {
+    for (name in price_formula_panel_facts()) {
       typed <- suppressWarnings(as.numeric(input[[paste0("pf_", name)]]))
       if (length(typed) != 1L || !is.finite(typed) || typed <= 0) {
         showNotification(sprintf("Enter a positive number for: %s", PRICE_FORMULA_LABELS[[name]]), type = "error"); return()
@@ -11941,10 +11942,9 @@ server <- function(input, output, session) {
     set_setting("extension_base_hours", as.character(f$extension$base_hours))
     set_setting("extension_base_tokens", as.character(f$extension$base_tokens))
     set_setting("extension_cost_exponent", "1")
-    set_scoped_setting("flex_cost_schedule", f$question_formula)
     set_setting("reweight_cost_schedule", f$reweight_formula)
     rv$extensions_ver <- rv$extensions_ver + 1L; rv$settings_ver <- rv$settings_ver + 1L
-    showNotification("Applied: wage limit, full-credit points, volunteer wage, pay for a try and perk prices now follow these numbers.", type = "message")
+    showNotification("Applied: wage limit, full-credit points, volunteer wage, pay for a try, and extension and reweight prices now follow these numbers. Exam question prices were not changed.", type = "message")
   }, ignoreNULL = TRUE)
 
   observeEvent(input$save_extension_pricing_btn, {

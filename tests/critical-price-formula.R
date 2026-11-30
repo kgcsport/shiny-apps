@@ -59,8 +59,12 @@ shiny::testServer(app$server, {
   set_admin(rv)
   html <- paste(as.character(output$price_formula_panel$html), collapse = "")
   preview <- paste(as.character(output$price_formula_preview$html), collapse = "")
-  stopifnot(grepl("apply_price_formula_btn", html, fixed = TRUE), grepl("pf_final_weight", html, fixed = TRUE),
-            grepl("Rate: 10 points", preview, fixed = TRUE), !grepl("pf_final_weight", preview, fixed = TRUE))
+  stopifnot(grepl("apply_price_formula_btn", html, fixed = TRUE), grepl("pf_problem_set_weight", html, fixed = TRUE),
+            # Exam questions keep their own page: the panel asks for no exam facts
+            # and proposes no question prices.
+            !grepl("pf_final_weight", html, fixed = TRUE), !grepl("pf_questions_posted", html, fixed = TRUE),
+            grepl("Exam questions are not set here", preview, fixed = TRUE), !grepl("Chance it appears", preview, fixed = TRUE),
+            grepl("Rate: 10 points", preview, fixed = TRUE), !grepl("pf_problem_set_weight", preview, fixed = TRUE))
   # Typing a number redraws the preview, not the boxes.
   session$setInputs(pf_rate = 20)
   stopifnot(grepl("Rate: 20 points", paste(as.character(output$price_formula_preview$html), collapse = ""), fixed = TRUE))
@@ -93,7 +97,8 @@ after <- app$with_setting_context(list(course = "econ 101", sections = "01", sco
        rw = app$get_setting("reweight_cost_schedule"), params = app$price_formula_params(),
        day = app$extension_cost_for_hours(24), six = app$extension_cost_for_hours(6), one = app$extension_cost_for_hours(1)))
 stopifnot(after$ext$exponent == 1, near(after$ext$base_tokens, 12), after$day == 12, after$six == 3, after$one == 1,
-          identical(after$flex, f$question_formula), identical(after$rw, f$reweight_formula),
+          identical(after$flex, before$flex %||% ""),                           # exam question prices are left alone
+          identical(after$rw, f$reweight_formula),
           near(after$params$final_weight, 25))
 # ── The earning numbers applied with it ──────────────────────────────────────
 # Upper wage limit: one top for every job's random draw, whatever the job says.
