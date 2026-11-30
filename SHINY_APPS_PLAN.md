@@ -608,6 +608,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Work Log
 
+- **2026-11-30** (Claude Code) — The instructor's exam question table now shows only the exam batch chosen in the dropdown ("All exams" shows everything; "Questions with no exam" appears when some have none). The table is its own output, so choosing a batch redraws it alone. Covered in `tests/critical-exam-question-funds.R`. Not seen in a browser.
+
 - **2026-11-30** (Claude Code) — Merged `main` (Codex: rich exam-question ZIP import into the Candidate Question Fund) into the working branch; one conflict, in this file, kept both entries. Reviewed the import: paths, sizes and SVG content are checked, answers and rubrics are shown only in instructor settings. Notes for Kyle: prompts are stored as Markdown but shown as plain text; ZIP questions carry a `tier` but no draw count or pool size, so students see "draw probability not specified". Added the new answer, rubric and exhibit columns to what `scripts/mask-database.R` blanks. Fixed the sandbox schema drift found during the review.
 
 - **2026-11-30** (Claude Code) — Promoted to production by Kyle (previous pin `9bee407`). Added the try-pay choice to Wage and bidding rules, "Charged now" lines to the Economy preview, and took exam questions out of the Economy panel. Not seen in a browser.

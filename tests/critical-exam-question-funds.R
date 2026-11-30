@@ -202,4 +202,24 @@ shiny::testServer(app$server, {
   stopifnot(all(c("exam", "exam_item_key", "question_section") %in% names(rows)), nrow(rows) >= 1L, all(rows$exam_item_key == "final"))
 })
 
+active_before <- app$db_query("SELECT COUNT(*) n FROM flex_questions WHERE COALESCE(active,1)=1;")$n
+# ── The instructor's question table shows only the exam batch chosen ─────────
+shiny::testServer(app$server, {
+  as_admin(rv, session, "ECON 101", "01")
+  table_text <- function() gsub("<[^>]+>", " ", paste(as.character(output$flex_questions_table$html), collapse = ""))
+  session$setInputs(flex_exam_batch_tag = ""); session$flushReact()
+  all_exams <- table_text()
+  stopifnot(grepl("Final one", all_exams, fixed = TRUE), grepl("Midterm one", all_exams, fixed = TRUE), grepl("Quiz one", all_exams, fixed = TRUE))
+  session$setInputs(flex_exam_batch_tag = "Final"); session$flushReact()
+  final_only <- table_text()
+  stopifnot(grepl("Final one", final_only, fixed = TRUE), grepl("Final three", final_only, fixed = TRUE), grepl("Up one", final_only, fixed = TRUE),
+            !grepl("Midterm one", final_only, fixed = TRUE), !grepl("Up two", final_only, fixed = TRUE), !grepl("Quiz one", final_only, fixed = TRUE))
+  session$setInputs(flex_exam_batch_tag = "Midterm"); session$flushReact()
+  midterm_only <- table_text()
+  stopifnot(grepl("Midterm one", midterm_only, fixed = TRUE), grepl("Up two", midterm_only, fixed = TRUE),
+            !grepl("Final one", midterm_only, fixed = TRUE), !grepl("Quiz one", midterm_only, fixed = TRUE))
+  # Choosing a batch to look at changes nothing about the questions themselves.
+  stopifnot(app$db_query("SELECT COUNT(*) n FROM flex_questions WHERE COALESCE(active,1)=1;")$n == active_before)
+})
+
 cat("critical exam question funds: PASS\n")

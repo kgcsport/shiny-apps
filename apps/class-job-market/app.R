@@ -12195,6 +12195,83 @@ server <- function(input, output, session) {
     rv$flex_ver <- rv$flex_ver + 1L
   })
 
+  # The questions of the exam batch chosen above: every question when "All
+  # exams" is chosen, and only that exam's otherwise.
+  output$flex_questions_table <- renderUI({
+    req(rv$is_admin)
+    rv$flex_ver; rv$jobs_ver
+    fqs <- tryCatch(flex_question_rows(active_only = FALSE), error = function(e) data.frame())
+    chosen <- trimws(as.character(input$flex_exam_batch_tag %||% ""))
+    if (nrow(fqs) && nzchar(chosen)) {
+      tag <- tolower(trimws(ifelse(is.na(fqs$exam_tag), "", as.character(fqs$exam_tag))))
+      fqs <- fqs[if (identical(chosen, "__none__")) !nzchar(tag) else tag == tolower(chosen), , drop = FALSE]
+    }
+    tagList(
+      if (nzchar(chosen)) tags$p(style = "color:#666;font-size:.82rem;margin:0 0 .3rem;",
+        sprintf("Showing %d question%s for %s. Choose \"All exams\" above to see every question.", nrow(fqs),
+                if (nrow(fqs) == 1L) "" else "s", if (identical(chosen, "__none__")) "no exam" else chosen)),
+      if (nrow(fqs)) {
+        tags$table(class = "table table-sm",
+          tags$thead(tags$tr(
+            tags$th("#"),tags$th("Question"),tags$th("Topic"),tags$th("Draw chance"),
+            tags$th("Exam"),tags$th("Funding"),tags$th("Status"),tags$th("Edit / activation")
+          )),
+          tags$tbody(lapply(seq_len(nrow(fqs)), function(i) {
+            r <- fqs[i, ]
+            is_active <- isTRUE(as.integer(r$active %||% 1L) == 1L)
+            tags$tr(
+              tags$td(style = "color:#888;width:2rem;", i),
+              tags$td(style = "font-size:.85rem;max-width:28rem;word-break:break-word;",
+                      r$question_text %||% "",
+                      flex_question_exhibit_ui(r$exhibit_json),
+                      if (nzchar(as.character(r$model_answer %||% "")))
+                        tags$details(
+                          tags$summary(style="cursor:pointer;color:#951829;font-weight:600;",
+                                       "Instructor answer & rubric"),
+                          flex_question_rubric_ui(r$model_answer, r$rubric_json)),
+                      if (nzchar(as.character(r$bank_question_id %||% "")))
+                        tags$small(style="color:#888;",
+                                   paste(r$bank_id %||% "", r$bank_question_id, sep=" · "))),
+              tags$td(style = "font-size:.82rem;color:#555;",r$topic %||% "—"),
+              tags$td(style = "font-size:.82rem;white-space:nowrap;",
+                      if (is.finite(as.numeric(r$draw_count)) &&
+                          is.finite(as.numeric(r$pool_size)) &&
+                          as.numeric(r$pool_size)>0)
+                        sprintf("Pool %s: %d/%d (%.0f%%)",r$draw_group %||% "—",
+                                as.integer(r$draw_count),as.integer(r$pool_size),
+                                100*as.numeric(r$draw_count)/as.numeric(r$pool_size))
+                      else "—"),
+              tags$td(style = "font-size:.82rem;color:#555;white-space:nowrap;",
+                      if (identical(r$exam_key, "tag:")) "—" else r$exam_label,
+                      if (nzchar(r$section %||% "")) tags$div(style = "color:#888;", paste("Section", r$section))),
+              tags$td(style = "font-size:.82rem;white-space:nowrap;",
+                      if (!is.na(r$unlocked_at %||% NA)) "Public"
+                      else if (as.numeric(r$funded %||% 0) > 0)
+                        sprintf("%g / %g", as.numeric(r$funded), as.numeric(r$unlock_cost %||% 0))
+                      else "Locked"),
+              tags$td(if (is_active) "Active" else "Inactive"),
+              tags$td(
+                tags$button(
+                  class = "btn btn-xs btn-outline-primary",
+                  style = "padding:.1rem .35rem;font-size:.72rem;margin-right:.2rem;",
+                  onclick = sprintf(
+                    "Shiny.setInputValue('edit_flex_question_btn',%d,{priority:'event'});",
+                    as.integer(r$id)),
+                  "Edit"),
+                tags$button(
+                  class = if (is_active) "btn btn-xs btn-outline-secondary" else "btn btn-xs btn-outline-success",
+                  style = "padding:.1rem .35rem;font-size:.72rem;",
+                  onclick = sprintf(
+                    "Shiny.setInputValue('toggle_flex_question_active_btn',%d,{priority:'event'});",
+                    as.integer(r$id)),
+                  if (is_active) "Deactivate" else "Activate"))
+            )
+          }))
+        )
+      } else div(style = "color:#999;font-size:.9em;margin-bottom:.5rem;", "No questions yet.")
+    )
+  })
+
   observeEvent(input$save_flex_exam_costs_btn, {
     req(rv$is_admin, !rv$impersonating)
     rows <- tryCatch(flex_question_rows(active_only = FALSE), error = function(e) data.frame())
@@ -12242,7 +12319,7 @@ server <- function(input, output, session) {
 
   set_flex_exam_batch_active <- function(active) {
     tag <- trimws(input$flex_exam_batch_tag %||% "")
-    if (!nzchar(tag)) { showNotification("Choose an exam batch first.", type = "error"); return() }
+    if (!nzchar(tag) || identical(tag, "__none__")) { showNotification("Choose one exam's batch first.", type = "error"); return() }
     db_exec(
       "UPDATE flex_questions SET active=?
        WHERE LOWER(TRIM(COALESCE(exam_tag,'')))=LOWER(?)
@@ -14658,10 +14735,13 @@ server <- function(input, output, session) {
             tagList(
               tags$h6(style = "font-weight:700;margin-top:.75rem;", "Exam batches"),
               tags$p(style = "color:#555;font-size:.82rem;margin:.25rem 0 .4rem;",
-                     "Use the Exam tag to activate or deactivate every candidate in one exam batch. This changes what students can fund, not the stored questions or their contribution history."),
+                     "Choose an exam to see only its questions below, and to activate or deactivate all of them at once. Activating changes what students can fund, not the stored questions or their contribution history."),
               fluidRow(
                 column(7, selectInput("flex_exam_batch_tag", "Exam batch:",
-                                      choices = stats::setNames(exam_tags, batch_status), width = "100%")),
+                                      choices = c("All exams" = "", stats::setNames(exam_tags, batch_status),
+                                                  if (any(is.na(fqs$exam_tag) | !nzchar(trimws(as.character(fqs$exam_tag)))))
+                                                    c("Questions with no exam" = "__none__")),
+                                      selected = isolate(input$flex_exam_batch_tag) %||% "", width = "100%")),
                 column(5, tags$br(),
                        actionButton("activate_flex_exam_batch_btn", "Activate all", class = "btn btn-sm btn-outline-primary"),
                        " ",
@@ -14672,67 +14752,10 @@ server <- function(input, output, session) {
         },
         tags$hr(),
 
-        # Question table
+        # Question table: its own output, so choosing an exam batch redraws the
+        # table alone and leaves the rest of this page as it is.
         tags$h6(style = "font-weight:700;", "Questions"),
-        if (nrow(fqs)) {
-          tags$table(class = "table table-sm",
-            tags$thead(tags$tr(
-              tags$th("#"),tags$th("Question"),tags$th("Topic"),tags$th("Draw chance"),
-              tags$th("Exam"),tags$th("Funding"),tags$th("Status"),tags$th("Edit / activation")
-            )),
-            tags$tbody(lapply(seq_len(nrow(fqs)), function(i) {
-              r <- fqs[i, ]
-              is_active <- isTRUE(as.integer(r$active %||% 1L) == 1L)
-              tags$tr(
-                tags$td(style = "color:#888;width:2rem;", i),
-                tags$td(style = "font-size:.85rem;max-width:28rem;word-break:break-word;",
-                        r$question_text %||% "",
-                        flex_question_exhibit_ui(r$exhibit_json),
-                        if (nzchar(as.character(r$model_answer %||% "")))
-                          tags$details(
-                            tags$summary(style="cursor:pointer;color:#951829;font-weight:600;",
-                                         "Instructor answer & rubric"),
-                            flex_question_rubric_ui(r$model_answer, r$rubric_json)),
-                        if (nzchar(as.character(r$bank_question_id %||% "")))
-                          tags$small(style="color:#888;",
-                                     paste(r$bank_id %||% "", r$bank_question_id, sep=" · "))),
-                tags$td(style = "font-size:.82rem;color:#555;",r$topic %||% "—"),
-                tags$td(style = "font-size:.82rem;white-space:nowrap;",
-                        if (is.finite(as.numeric(r$draw_count)) &&
-                            is.finite(as.numeric(r$pool_size)) &&
-                            as.numeric(r$pool_size)>0)
-                          sprintf("Pool %s: %d/%d (%.0f%%)",r$draw_group %||% "—",
-                                  as.integer(r$draw_count),as.integer(r$pool_size),
-                                  100*as.numeric(r$draw_count)/as.numeric(r$pool_size))
-                        else "—"),
-                tags$td(style = "font-size:.82rem;color:#555;white-space:nowrap;",
-                        if (identical(r$exam_key, "tag:")) "—" else r$exam_label,
-                        if (nzchar(r$section %||% "")) tags$div(style = "color:#888;", paste("Section", r$section))),
-                tags$td(style = "font-size:.82rem;white-space:nowrap;",
-                        if (!is.na(r$unlocked_at %||% NA)) "Public"
-                        else if (as.numeric(r$funded %||% 0) > 0)
-                          sprintf("%g / %g", as.numeric(r$funded), as.numeric(r$unlock_cost %||% 0))
-                        else "Locked"),
-                tags$td(if (is_active) "Active" else "Inactive"),
-                tags$td(
-                  tags$button(
-                    class = "btn btn-xs btn-outline-primary",
-                    style = "padding:.1rem .35rem;font-size:.72rem;margin-right:.2rem;",
-                    onclick = sprintf(
-                      "Shiny.setInputValue('edit_flex_question_btn',%d,{priority:'event'});",
-                      as.integer(r$id)),
-                    "Edit"),
-                  tags$button(
-                    class = if (is_active) "btn btn-xs btn-outline-secondary" else "btn btn-xs btn-outline-success",
-                    style = "padding:.1rem .35rem;font-size:.72rem;",
-                    onclick = sprintf(
-                      "Shiny.setInputValue('toggle_flex_question_active_btn',%d,{priority:'event'});",
-                      as.integer(r$id)),
-                    if (is_active) "Deactivate" else "Activate"))
-              )
-            }))
-          )
-        } else div(style = "color:#999;font-size:.9em;margin-bottom:.5rem;", "No questions yet."),
+        uiOutput("flex_questions_table"),
 
         # Manual add
         tags$details(
