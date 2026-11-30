@@ -133,7 +133,12 @@ dbWithTransaction(con, {
   # Passwords, sign-in sessions, exam question text.
   if ("users" %in% tables && "pw_hash" %in% columns_of("users")$name) dbExecute(con, "UPDATE users SET pw_hash='';")
   if ("arcade_sessions" %in% tables) dbExecute(con, "DELETE FROM arcade_sessions;")
-  if ("flex_questions" %in% tables) dbExecute(con, "UPDATE flex_questions SET question_text='Question ' || id;")
+  if ("flex_questions" %in% tables) {
+    dbExecute(con, "UPDATE flex_questions SET question_text='Question ' || id;")
+    # Exhibits, model answers and rubrics are exam content too.
+    for (col in intersect(c("exhibit_json", "model_answer", "rubric_json"), columns_of("flex_questions")$name))
+      dbExecute(con, sprintf("UPDATE flex_questions SET %s=NULL;", q(col)))
+  }
   # Stored secrets and announcements, in every key/value table.
   for (table in tables) {
     cols <- columns_of(table)$name

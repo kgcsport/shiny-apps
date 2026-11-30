@@ -387,6 +387,54 @@ seed_demo_job_market <- function(demo_con) {
   invisible(TRUE)
 }
 
+# A sandbox made by an earlier version keeps its old tables: CREATE TABLE IF
+# NOT EXISTS does not add columns. Bring every sandbox table up to the real
+# database's shape, whatever was added since, so no query written for the new
+# shape fails quietly in the sandbox (a failed balance query reads as zero).
+reconcile_demo_columns <- function(demo_con, prod_con) {
+  quote_id <- function(x) as.character(DBI::dbQuoteIdentifier(demo_con, x))
+  made <- function(con, name) {
+    sql <- tryCatch(DBI::dbGetQuery(con, "SELECT sql FROM sqlite_master WHERE type='table' AND name=?;", params = list(name))$sql,
+                    error = function(e) character(0))
+    if (length(sql)) sql[1] else NA_character_
+  }
+  # Two tables changed their key to include the course. A sandbox copy with the
+  # old key is replaced; nothing in a sandbox needs keeping across that.
+  for (table_name in c("assignment_grade_sync_override", "gradebook_exam_drops")) {
+    theirs <- made(prod_con, table_name); ours <- made(demo_con, table_name)
+    if (!is.na(theirs) && !is.na(ours) && grepl("PRIMARY KEY(course", theirs, fixed = TRUE) &&
+        !grepl("PRIMARY KEY(course", ours, fixed = TRUE)) {
+      DBI::dbExecute(demo_con, sprintf("DROP TABLE %s;", quote_id(table_name)))
+      # The real table carries the name it was rebuilt under; create it here
+      # under its proper name.
+      DBI::dbExecute(demo_con, sub("^CREATE TABLE\\s+(\"[^\"]+\"|`[^`]+`|[^\\s(]+)", paste("CREATE TABLE", quote_id(table_name)), theirs, perl = TRUE))
+    }
+  }
+  tables <- tryCatch(DBI::dbGetQuery(prod_con, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';")$name,
+                     error = function(e) character(0))
+  for (table_name in tables) {
+    theirs <- tryCatch(DBI::dbGetQuery(prod_con, sprintf("PRAGMA table_info(%s);", quote_id(table_name))), error = function(e) data.frame())
+    ours <- tryCatch(DBI::dbGetQuery(demo_con, sprintf("PRAGMA table_info(%s);", quote_id(table_name)))$name, error = function(e) character(0))
+    if (!nrow(theirs) || !length(ours)) next
+    missing <- theirs[!theirs$name %in% ours & theirs$pk == 0, , drop = FALSE]
+    for (i in seq_len(nrow(missing))) {
+      default <- missing$dflt_value[i]
+      # A column that must be filled and has no default cannot be added to a table with rows.
+      if (as.integer(missing$notnull[i]) == 1L && (is.na(default) || !nzchar(default))) next
+      tryCatch(DBI::dbExecute(demo_con, sprintf(
+        "ALTER TABLE %s ADD COLUMN %s %s%s;", quote_id(table_name), quote_id(missing$name[i]), missing$type[i],
+        if (!is.na(default) && nzchar(default)) paste(" DEFAULT", default) else "")),
+        error = function(e) message("reconcile_demo_columns: ", table_name, ".", missing$name[i], ": ", conditionMessage(e)))
+    }
+  }
+  # Indexes that needed the new columns can be made now, and the one they replace removed.
+  try(DBI::dbExecute(demo_con, "DROP INDEX IF EXISTS idx_student_grades_student_assignment;"), silent = TRUE)
+  indexes <- tryCatch(DBI::dbGetQuery(prod_con, "SELECT sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL;")$sql,
+                      error = function(e) character(0))
+  for (sql in indexes) try(DBI::dbExecute(demo_con, sub("^CREATE (UNIQUE )?INDEX ", "CREATE \\1INDEX IF NOT EXISTS ", sql)), silent = TRUE)
+  invisible(TRUE)
+}
+
 # ── Demo DB bootstrapper ──────────────────────────────────────────────────────
 # Called the first time a demo session connects. Copies the full schema from
 # the production DB so every table/index exists, then seeds test users.
@@ -404,6 +452,7 @@ demo_db_bootstrap <- function(demo_con, prod_path) {
 
     reconcile_demo_job_schema(demo_con)
     reconcile_demo_bonus_pot_schema(demo_con)
+    reconcile_demo_columns(demo_con, prod_con)
 
     # CREATE TABLE IF NOT EXISTS does not upgrade an older sandbox schema.
     # Reconcile the login columns explicitly before resetting canonical users;

@@ -107,7 +107,7 @@ shiny::testServer(app$server, {
   }
 
   panels <- c(spending_overview="Spending options", insurance="Pass Insurance Market",
-              extensions="Extension Pricing", flex_questions="Flex Questions",
+              extensions="Extension Pricing", flex_questions="Exam questions · Candidate Question Fund",
               reweight="Grade Reweighting")
   for (panel in names(panels)) {
     session$setInputs(config_action="spending", spending_config_action=panel)
