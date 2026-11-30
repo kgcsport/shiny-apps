@@ -13,6 +13,7 @@ on.exit({
 }, add = TRUE)
 app <- new.env(parent = globalenv())
 source(app_path, local = app)
+`%||%` <- function(a, b) if (is.null(a)) b else a
 near <- function(a, b) isTRUE(all.equal(as.numeric(a), as.numeric(b), tolerance = 1e-9))
 
 # ── The arithmetic, with the registered inputs ───────────────────────────────
@@ -65,6 +66,19 @@ shiny::testServer(app$server, {
   stopifnot(grepl("Rate: 20 points", paste(as.character(output$price_formula_preview$html), collapse = ""), fixed = TRUE))
 })
 stopifnot(identical(app$extension_pricing_settings(), before$ext), identical(app$get_setting("flex_cost_schedule"), before$flex))
+
+# ── Before Apply, the panel shows the proposal beside what is charged now ────
+app$set_setting("extension_base_hours", "24"); app$set_setting("extension_base_tokens", "3"); app$set_setting("extension_cost_exponent", "1.35")
+app$set_setting("reweight_cost_schedule", "1:2,2:5,3:9,4:14,5:20")
+shiny::testServer(app$server, {
+  set_admin(rv); session$flushReact()
+  html <- paste(as.character(output$price_formula_preview$html %||% output$price_formula_preview), collapse = "")
+  text <- gsub("<[^>]+>", " ", html)
+  stopifnot(grepl("a proposal, not what students pay", text, fixed = TRUE), grepl("Charged now", text, fixed = TRUE),
+            grepl("12 for 24 hours", text, fixed = TRUE),                               # the proposal
+            grepl("3 for 24 hours", text, fixed = TRUE),                                # what is in force
+            grepl("2, 5, 9, 14, 20 in total for 1 to 5 points", text, fixed = TRUE))
+})
 
 # ── Apply: the three existing price settings now follow the formula ──────────
 shiny::testServer(app$server, {

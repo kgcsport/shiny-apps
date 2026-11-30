@@ -11878,19 +11878,36 @@ server <- function(input, output, session) {
                     else nrow(scope_filter_rows(roster)))
     f <- price_formula(p, size)
     shown <- f$questions[f$questions$k %in% c(1, 2, 3, 5, 8, 12, 18, 24), , drop = FALSE]
+    # What this class is charged today, read from the settings each perk's own
+    # page saves, so the proposal can be compared with it before Apply.
+    now <- function(x) tryCatch(x, error = function(e) NA_real_)
+    amount <- function(x) if (length(x) == 1L && is.finite(x)) fmt_token_amount(x) else "not set"
+    extension_now <- extension_pricing_settings()
+    reweight_now <- vapply(1:5, function(n) now(as.numeric(rw_cost_for_n(n))), numeric(1))
+    question_now <- vapply(shown$k, function(k) now(as.numeric(question_cost_for_n(k, flex_cost_schedule_for_scope(), size))), numeric(1))
+    charged <- function(text) tags$div(style = "color:#8a6d3b;font-size:.85rem;", tags$b("Charged now: "), text)
     tagList(
+      div(class = "alert alert-warning", style = "font-size:.86rem;",
+          tags$b("The prices below are a proposal, not what students pay. "),
+          "Nothing here is charged until you press Apply. Today each perk's price is set on its own page under \"What students can spend tokens on\"; the \"Charged now\" lines show those. Economy settings is planned to become the one place where all of this is set."),
       tags$p(tags$b(sprintf("Rate: %s points per percentage point of course grade.", format(round(f$rate, 2), nsmall = 0)))),
       tags$ul(
         tags$li(sprintf("Extension: %s points per hour (%s for 24 hours), on any problem set.",
-                        format(round(f$extension_per_hour, 2)), format(ceiling(f$extension_per_hour * 24)))),
-        tags$li(sprintf("Reweighting: %s points per percentage point of weight moved.", format(round(f$reweight_per_point, 2)))),
+                        format(round(f$extension_per_hour, 2)), format(ceiling(f$extension_per_hour * 24))),
+                charged(sprintf("%s for 24 hours, %s for 48 hours.", amount(now(extension_cost_for_hours(24, extension_now))),
+                                amount(now(extension_cost_for_hours(48, extension_now)))))),
+        tags$li(sprintf("Reweighting: %s points per percentage point of weight moved.", format(round(f$reweight_per_point, 2))),
+                charged(sprintf("%s in total for 1 to 5 points of weight.", paste(vapply(reweight_now, amount, character(1)), collapse = ", ")))),
         tags$li(sprintf("Exam questions, pooled %s: %d students share each price below.",
                         if (identical(pool, "course")) "across the course" else "by section", size))),
-      tags$table(class = "table table-sm", style = "max-width:520px;",
-        tags$thead(tags$tr(tags$th("Question"), tags$th("Chance it appears"), tags$th("Known on exam"), tags$th("Pool price"))),
+      tags$table(class = "table table-sm", style = "max-width:620px;",
+        tags$thead(tags$tr(tags$th("Question"), tags$th("Chance it appears"), tags$th("Known on exam"), tags$th("Pool price"),
+                           tags$th(style = "color:#8a6d3b;", "Charged now"))),
         tags$tbody(lapply(seq_len(nrow(shown)), function(i) tags$tr(
           tags$td(shown$k[i]), tags$td(sprintf("%.0f%%", 100 * shown$chance[i])),
-          tags$td(sprintf("%.1f", shown$known_on_exam[i])), tags$td(shown$section_price[i]))))))
+          tags$td(sprintf("%.1f", shown$known_on_exam[i])), tags$td(shown$section_price[i]),
+          tags$td(style = "color:#8a6d3b;", amount(question_now[i])))))),
+      tags$p(style = "color:#777;font-size:.8rem;", "\"Charged now\" for questions uses the class's schedule; an exam with its own schedule is priced by that."))
   })
   observeEvent(input$apply_price_formula_btn, {
     req(rv$is_admin, !rv$impersonating)
