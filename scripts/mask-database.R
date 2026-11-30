@@ -15,9 +15,10 @@
 #   - policy team names become "Team 1", "Team 2", ...
 # Nothing links the made-up IDs back to people: no key is written anywhere.
 #
-# Before finishing, the script searches every text cell of the copy for any
-# original user ID, display name or e-mail address. If it finds one it says
-# where (never what) and deletes the copy.
+# It then searches every text cell of the copy, in every column of every
+# table, for any original user ID, display name or e-mail address, and
+# replaces what it finds with [masked]. It lists where it did that (never
+# what). A last search must come back empty or the copy is deleted.
 #
 # Masked is not anonymous. Grades, bids and dates are still there, and someone
 # who knows the class could recognise a student from them. Do not commit the
@@ -59,6 +60,10 @@ con <- dbConnect(SQLite(), work_path)
 on.exit(try(dbDisconnect(con), silent = TRUE), add = TRUE)
 
 tables <- setdiff(dbListTables(con), "sqlite_sequence")
+# A column holds a person's ID if it is named in ID_COLUMNS or looks like one:
+# anything ending in _by, user_id, email or external_id, in any table,
+# including tables this script has never heard of.
+is_id_column <- function(name) name %in% ID_COLUMNS | grepl("(_by|user_id|email|external_id|student_id)$", name, ignore.case = TRUE)
 columns_of <- function(table) dbGetQuery(con, sprintf("PRAGMA table_info(%s);", dbQuoteIdentifier(con, table)))
 q <- function(x) as.character(dbQuoteIdentifier(con, x))
 clean <- function(x) { x <- trimws(as.character(x)); x[!is.na(x) & nzchar(x)] }
@@ -69,7 +74,7 @@ if ("users" %in% tables) users <- dbGetQuery(con, "SELECT user_id, display_name,
 seen_ids <- character(0); seen_names <- character(0)
 for (table in tables) {
   cols <- columns_of(table)$name
-  for (col in intersect(cols, ID_COLUMNS))
+  for (col in cols[is_id_column(cols)])
     seen_ids <- c(seen_ids, clean(dbGetQuery(con, sprintf("SELECT DISTINCT %s AS v FROM %s;", q(col), q(table)))$v))
   for (col in intersect(cols, NAME_COLUMNS))
     seen_names <- c(seen_names, clean(dbGetQuery(con, sprintf("SELECT DISTINCT %s AS v FROM %s;", q(col), q(table)))$v))
@@ -103,7 +108,7 @@ dbWithTransaction(con, {
            WHERE %s IS NOT NULL AND TRIM(%s)<>'';", q(table), q(col), q(table), q(col), q(col)))
       else dbExecute(con, sprintf("UPDATE %s SET %s='Masked name' WHERE %s IS NOT NULL AND TRIM(%s)<>'';", q(table), q(col), q(col), q(col)))
     }
-    for (col in intersect(cols, ID_COLUMNS))
+    for (col in cols[is_id_column(cols)])
       dbExecute(con, sprintf(
         "UPDATE OR REPLACE %s SET %s=(SELECT masked_id FROM mask_map WHERE original=LOWER(TRIM(%s.%s)))
          WHERE %s IS NOT NULL AND TRIM(%s)<>'';", q(table), q(col), q(table), q(col), q(col), q(col)))
@@ -138,30 +143,58 @@ dbWithTransaction(con, {
     for (key in keys[grepl(ANNOUNCEMENT_KEY_PATTERN, keys, ignore.case = TRUE)]) dbExecute(con, sprintf("UPDATE %s SET value='' WHERE key=?;", q(table)), params = list(key))
   }
 })
+# 4. Whatever is left. Any text cell, in any column of any table, that still
+# holds an original ID, a name or an e-mail address has that part replaced.
+# This catches IDs and names in columns nobody listed: an ID used as a creator,
+# a name typed into a title. Matches are whole words only, so a student called
+# "Art" does not blank the word "particle".
+needles <- unique(tolower(c(all_ids, original_names)))
+needles <- needles[nchar(needles) >= 3L]
+needles <- setdiff(needles, c("admin", "instructor", "student", "system", "demo", "prof", "fixture", "test", "user"))
+quote_regex <- function(x) gsub("([][{}()+*^$|\\\\?.])", "\\\\\\1", x)
+person_pattern <- if (length(needles))
+  paste0("(?<![a-z0-9])(", paste(quote_regex(needles[order(-nchar(needles))]), collapse = "|"), ")(?![a-z0-9])") else NA_character_
+email_pattern <- "[A-Za-z0-9._%+-]+@(?!masked\\.invalid)[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
+identifying <- function(cells) {
+  hit <- grepl(email_pattern, cells, perl = TRUE)
+  if (!is.na(person_pattern)) hit <- hit | grepl(person_pattern, cells, perl = TRUE, ignore.case = TRUE)
+  hit
+}
+text_columns <- function(table) {
+  info <- columns_of(table)
+  info$name[toupper(info$type) %in% c("TEXT", "", "BLOB", "CLOB") | grepl("CHAR", toupper(info$type))]
+}
+redacted <- data.frame(table = character(0), column = character(0), cells = integer(0), stringsAsFactors = FALSE)
+dbWithTransaction(con, {
+  for (table in tables) for (col in text_columns(table)) {
+    cells <- clean(dbGetQuery(con, sprintf("SELECT DISTINCT CAST(%s AS TEXT) AS v FROM %s;", q(col), q(table)))$v)
+    cells <- cells[identifying(cells)]
+    if (!length(cells)) next
+    fixed <- gsub(email_pattern, "masked@masked.invalid", cells, perl = TRUE)
+    if (!is.na(person_pattern)) fixed <- gsub(person_pattern, "[masked]", fixed, perl = TRUE, ignore.case = TRUE)
+    for (i in seq_along(cells))
+      dbExecute(con, sprintf("UPDATE OR REPLACE %s SET %s=? WHERE CAST(%s AS TEXT)=?;", q(table), q(col), q(col)), params = list(fixed[i], cells[i]))
+    redacted <- rbind(redacted, data.frame(table = table, column = col, cells = length(cells), stringsAsFactors = FALSE))
+  }
+})
 # Rewrite the file so nothing removed above survives in unused pages.
 dbExecute(con, "VACUUM;")
 
-# 4. Search the whole copy for anything that should not be there.
-needles <- unique(tolower(c(all_ids, original_names)))
-needles <- needles[nchar(needles) >= 4L]                 # shorter strings would match ordinary words
-needles <- setdiff(needles, c("admin", "instructor", "student", "system", "demo", "prof", "fixture"))
-email_pattern <- "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
+# 5. Search the whole copy once more. Nothing should be left.
 leaks <- data.frame(table = character(0), column = character(0), cells = integer(0), stringsAsFactors = FALSE)
-for (table in tables) {
-  info <- columns_of(table)
-  for (col in info$name[toupper(info$type) %in% c("TEXT", "", "BLOB", "CLOB") | grepl("CHAR", toupper(info$type))]) {
-    cells <- tolower(clean(dbGetQuery(con, sprintf("SELECT DISTINCT CAST(%s AS TEXT) AS v FROM %s;", q(col), q(table)))$v))
-    if (!length(cells)) next
-    emails <- unlist(regmatches(cells, gregexpr(email_pattern, cells, perl = TRUE)))
-    bad <- sum(!grepl("@masked\\.invalid$", emails))
-    if (length(needles)) bad <- bad + sum(vapply(cells, function(cell) any(vapply(needles, function(n) grepl(n, cell, fixed = TRUE), logical(1))), logical(1)))
-    if (bad > 0L) leaks <- rbind(leaks, data.frame(table = table, column = col, cells = bad, stringsAsFactors = FALSE))
-  }
+for (table in tables) for (col in text_columns(table)) {
+  cells <- clean(dbGetQuery(con, sprintf("SELECT DISTINCT CAST(%s AS TEXT) AS v FROM %s;", q(col), q(table)))$v)
+  bad <- sum(identifying(cells))
+  if (bad > 0L) leaks <- rbind(leaks, data.frame(table = table, column = col, cells = bad, stringsAsFactors = FALSE))
 }
 if (nrow(leaks)) {
   message("Not finished: the copy still contained identifying text in these places (values are not shown):")
   print(leaks, row.names = FALSE)
-  stop("Add those columns to FREE_TEXT_COLUMNS or ID_COLUMNS at the top of this script and run it again.", call. = FALSE)
+  stop("Identifying text survived both passes. Send this list back; the script needs a fix.", call. = FALSE)
+}
+if (nrow(redacted)) {
+  message("Identifying text found outside the listed columns was replaced with [masked] in:")
+  print(redacted, row.names = FALSE)
 }
 
 rows <- sum(vapply(tables, function(table) dbGetQuery(con, sprintf("SELECT COUNT(*) n FROM %s;", q(table)))$n, numeric(1)))
