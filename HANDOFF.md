@@ -245,14 +245,20 @@ with `DESCRIPTION` (Package: bcrypt, Version: 0.0.1) and `NAMESPACE`
 and run tests with `R_LIBS=<dir>`. If an apt package name above is wrong,
 search with `apt-cache search r-cran`.
 
-Run with a UTF-8 locale or two suites fail for encoding reasons only:
+Run every suite side by side, one line each, about three minutes on four CPUs:
 
 ```bash
-export LC_ALL=C.UTF-8 R_LIBS=<dir>
-for f in tests/critical-*.R tests/smoke-class-job-market.R tests/student-lite.R; do Rscript "$f" >/dev/null 2>&1 && echo "ok $f" || echo "FAIL $f"; done
+R_LIBS=<dir> tests/run-all.sh
 ```
 
-All 37 pass at this commit. Test notes: inside `shiny::testServer`, call the
+`tests/run-all.sh FILE...` runs chosen suites; `--list tests/build-suites.txt`
+runs the set the image build runs. A passing suite prints one line; its own
+output, including errors some suites provoke on purpose, goes to a log, and a
+failing suite prints the end of its log. The suites are listed in
+`tests/suites.txt`. `tests/run-unit-tests.R` is not in the list: it fails on
+the same eleven lines with and without recent changes.
+
+All 52 pass at 2026-12-01. Test notes: inside `shiny::testServer`, call the
 app's top-level functions as `app$fn`; `<<-` does not reach outside the block,
 so pass results out through an environment; a nested `testServer` is not
 allowed.

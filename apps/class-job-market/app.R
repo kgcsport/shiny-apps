@@ -974,10 +974,10 @@ db_exec("CREATE TABLE IF NOT EXISTS token_ledger(
 ensure_column("token_ledger", "course TEXT")
 # Entries and requests recorded before courses were told apart, or written
 # since without a course, are given their student's home course.
-assign_record_courses <- function() for (table in c("token_ledger", "grade_reweight_requests")) db_exec(sprintf(
+assign_record_courses <- function() invisible(lapply(c("token_ledger", "grade_reweight_requests"), function(table) db_exec(sprintf(
   "UPDATE %s SET course=COALESCE(
      (SELECT LOWER(TRIM(COALESCE(u.course,''))) FROM users u WHERE LOWER(u.user_id)=LOWER(%s.user_id)), '')
-   WHERE course IS NULL;", table, table))
+   WHERE course IS NULL;", table, table))))
 assign_record_courses()
 recover_completed_extension_refunds()
 
@@ -2955,15 +2955,14 @@ link_flex_question_exams <- function() {
     "SELECT id, exam_tag, LOWER(TRIM(COALESCE(course,''))) AS course FROM flex_questions
      WHERE TRIM(COALESCE(exam_item_key,''))='' AND TRIM(COALESCE(exam_tag,''))<>'' AND TRIM(COALESCE(course,''))<>'';"),
     error = function(e) data.frame())
-  linked <- 0L
-  for (course in unique(open$course)) {
-    keys <- manual_grade_catalog(course)$item_key
-    rows <- open[open$course == course & gradebook_key_of(open$exam_tag) %in% keys, , drop = FALSE]
-    for (i in seq_len(nrow(rows)))
-      db_exec("UPDATE flex_questions SET exam_item_key=? WHERE id=?;", list(gradebook_key_of(rows$exam_tag[i]), as.integer(rows$id[i])))
-    linked <- linked + nrow(rows)
-  }
-  invisible(linked)
+  if (!nrow(open)) return(invisible(0L))
+  # Which questions name an item in their own course's gradebook.
+  keys <- lapply(setNames(nm = unique(open$course)), function(course) manual_grade_catalog(course)$item_key)
+  matched <- unname(mapply(function(tag, course) gradebook_key_of(tag) %in% keys[[course]], open$exam_tag, open$course))
+  rows <- open[matched, , drop = FALSE]
+  # One statement, run once for each matched question.
+  if (nrow(rows)) db_exec("UPDATE flex_questions SET exam_item_key=? WHERE id=?;", list(gradebook_key_of(rows$exam_tag), as.integer(rows$id)))
+  invisible(nrow(rows))
 }
 # The gradebook key a Worker row names: its gradebookKey, or failing that its
 # title. "Problem set 3: ..." and "PS 3" both mean ps3.
@@ -2993,48 +2992,50 @@ import_worker_grades <- function(rows, course = gradebook_course(), policy = "fi
   enrolled <- function(offering_id) tryCatch(db_query(
     "SELECT u.user_id, u.display_name FROM enrollments e JOIN users u ON LOWER(u.user_id)=LOWER(e.user_id)
      WHERE e.offering_id=? AND COALESCE(e.status,'active')='active';", list(offering_id)), error = function(e) data.frame())
-  for (i in seq_len(nrow(rows))) {
+  # What happened to one row, as the names of the counts it adds to. Rows are
+  # taken in order: a later row sees the grade an earlier one filed.
+  file_row <- function(i) {
     r <- rows[i, , drop = FALSE]
     title <- as.character(r$assignmentTitle[1] %||% r$assignmentId[1] %||% "")
     row_key <- worker_row_item_key(r)
-    if (nzchar(only_key) && !identical(row_key, only_key)) { count[["filtered"]] <- count[["filtered"]] + 1L; next }
+    if (nzchar(only_key) && !identical(row_key, only_key)) return("filtered")
     offering <- key(if ("courseId" %in% names(r)) r$courseId[1] else "")
     linked <- nzchar(offering) && offering %in% key(offerings$offering_id)
-    if (linked && !identical(offerings$course[key(offerings$offering_id) == offering][1], course)) {
-      count[["other_course"]] <- count[["other_course"]] + 1L; next
-    }
+    if (linked && !identical(offerings$course[key(offerings$offering_id) == offering][1], course)) return("other_course")
     hit_item <- which(catalog$item_key == row_key)
-    if (!length(hit_item)) { count[["unmatched_key"]] <- count[["unmatched_key"]] + 1L; next }
+    if (!length(hit_item)) return("unmatched_key")
     item <- as.character(catalog$assignment[hit_item[1]])
-    if (gradebook_key_of(item) %in% excluded_items || row_key %in% excluded_items) { count[["skipped"]] <- count[["skipped"]] + 1L; next }
+    if (gradebook_key_of(item) %in% excluded_items || row_key %in% excluded_items) return("skipped")
     roster <- if (linked) enrolled(offering) else everyone
     ids <- unique(c(key(r$externalId[1] %||% ""), key(if ("studentEmail" %in% names(r)) r$studentEmail[1] else "")))
     ids <- ids[nzchar(ids)]
     hit <- if (nrow(roster)) which(key(roster$user_id) %in% ids) else integer(0)
+    named <- character(0)
     if (!length(hit) && nrow(roster)) {
       name <- key(r$studentName[1] %||% "")
       hit <- if (nzchar(name)) which(key(roster$display_name) == name) else integer(0)
       # A name is only trusted when it picks out one student.
-      if (length(hit) != 1L) hit <- integer(0) else count[["by_name"]] <- count[["by_name"]] + 1L
+      if (length(hit) != 1L) hit <- integer(0) else named <- "by_name"
     }
-    if (!length(hit)) { count[["unmatched_student"]] <- count[["unmatched_student"]] + 1L; next }
+    if (!length(hit)) return("unmatched_student")
     uid <- roster$user_id[hit[1]]
     submitted <- identical(as.character(r$status[1] %||% ""), "submitted") && isTRUE(nzchar(as.character(r$submittedAt[1] %||% "")))
     scan_ok <- isTRUE(nzchar(as.character(r$scanVerifiedAt[1] %||% "")))
     pct <- suppressWarnings(as.numeric(r$gradePct[1] %||% NA_real_))
-    if (identical(policy, "final_score") && (!submitted || !isTRUE(is.finite(pct)))) next
-    if (identical(policy, "split_half") && !scan_ok && (!submitted || !isTRUE(is.finite(pct)))) next
+    if (identical(policy, "final_score") && (!submitted || !isTRUE(is.finite(pct)))) return(named)
+    if (identical(policy, "split_half") && !scan_ok && (!submitted || !isTRUE(is.finite(pct)))) return(named)
     grade_pct <- if (identical(policy, "split_half")) {
       if (isTRUE(submitted)) 100 else if (isTRUE(scan_ok)) 50 else 0
     } else pct
     protected <- db_query("SELECT 1 FROM assignment_grade_sync_override WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND course=? LIMIT 1;", list(uid, item, course))
-    existing <- db_query("SELECT 1 FROM student_grades WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND COALESCE(NULLIF(student_grades.course,''),(SELECT LOWER(TRIM(COALESCE(gu.course,''))) FROM users gu WHERE LOWER(gu.user_id)=LOWER(student_grades.user_id)),'')=? LIMIT 1;", list(uid, item, course))
-    if (nrow(protected) || (gradebook_key_of(item) %in% protected_items && nrow(existing))) { count[["skipped"]] <- count[["skipped"]] + 1L; next }
+    existing <- db_query(paste0("SELECT 1 FROM student_grades WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND ", row_course_sql("student_grades"), "=? LIMIT 1;"), list(uid, item, course))
+    if (nrow(protected) || (gradebook_key_of(item) %in% protected_items && nrow(existing))) return(c(named, "skipped"))
     upsert_student_grade(uid, item, suppressWarnings(as.numeric(r$score[1] %||% NA_real_)),
                          suppressWarnings(as.numeric(r$maxPoints[1] %||% 100)), grade_pct, title, course = course)
-    if (!linked) count[["unlinked"]] <- count[["unlinked"]] + 1L
-    count[["synced"]] <- count[["synced"]] + 1L
+    c(named, if (!linked) "unlinked", "synced")
   }
+  outcomes <- table(factor(unlist(lapply(seq_len(nrow(rows)), file_row)), levels = names(count)))
+  count[] <- as.integer(outcomes)
   count
 }
 
@@ -3091,32 +3092,40 @@ offering_for <- function(course, term = current_term()) {
 # in a course gets one in the current term's offering. Instructors and demo
 # accounts are not enrolled.
 sync_enrollments <- function(term = current_term()) {
-  roster <- tryCatch(db_query(
-    "SELECT u.user_id, LOWER(TRIM(m.course)) AS course, TRIM(COALESCE(m.section,'')) AS section,
-            COALESCE(u.active,1) AS active,
-            CASE WHEN LOWER(TRIM(COALESCE(u.course,'')))=LOWER(TRIM(m.course))
-                  AND TRIM(COALESCE(u.section,''))=TRIM(COALESCE(m.section,'')) THEN 0 ELSE 1 END AS not_home
-     FROM (SELECT user_id, course, section FROM user_environments
-           UNION SELECT user_id, course, section FROM users WHERE TRIM(COALESCE(course,''))<>'') m
-     JOIN users u ON LOWER(u.user_id)=LOWER(m.user_id)
-     WHERE COALESCE(u.is_admin,0)=0 AND COALESCE(u.is_demo,0)=0 AND TRIM(COALESCE(m.course,''))<>''
-     ORDER BY u.user_id, course, not_home, section;"), error = function(e) data.frame())
-  if (!nrow(roster)) return(invisible(0L))
   # One row per student and course: the home section if the student has one there.
-  roster <- roster[!duplicated(paste(norm_key(roster$user_id), roster$course)), , drop = FALSE]
-  for (i in seq_len(nrow(roster))) {
-    r <- roster[i, ]
-    status <- if (as.integer(r$active) == 1L) "active" else "inactive"
-    held <- db_query(
-      "SELECT e.enrollment_id FROM enrollments e JOIN course_offerings o ON o.offering_id=e.offering_id
-       WHERE o.course=? AND e.user_id=? ORDER BY e.enrollment_id DESC LIMIT 1;", list(r$course, r$user_id))
-    if (nrow(held)) {
-      db_exec("UPDATE enrollments SET section=?, status=? WHERE enrollment_id=? AND (COALESCE(section,'')<>? OR COALESCE(status,'')<>?);",
-              list(r$section, status, as.integer(held$enrollment_id[1]), r$section, status))
-    } else {
-      db_exec("INSERT OR IGNORE INTO enrollments(offering_id,user_id,section,status) VALUES(?,?,?,?);",
-              list(offering_for(r$course, term), r$user_id, r$section, status))
-    }
+  roster <- tryCatch(db_query(
+    "WITH member AS (
+       SELECT u.user_id, LOWER(TRIM(m.course)) AS course, TRIM(COALESCE(m.section,'')) AS section,
+              CASE WHEN COALESCE(u.active,1)=1 THEN 'active' ELSE 'inactive' END AS status,
+              CASE WHEN LOWER(TRIM(COALESCE(u.course,'')))=LOWER(TRIM(m.course))
+                    AND TRIM(COALESCE(u.section,''))=TRIM(COALESCE(m.section,'')) THEN 0 ELSE 1 END AS not_home
+       FROM (SELECT user_id, course, section FROM user_environments
+             UNION SELECT user_id, course, section FROM users WHERE TRIM(COALESCE(course,''))<>'') m
+       JOIN users u ON LOWER(u.user_id)=LOWER(m.user_id)
+       WHERE COALESCE(u.is_admin,0)=0 AND COALESCE(u.is_demo,0)=0 AND TRIM(COALESCE(m.course,''))<>''),
+     ranked AS (
+       SELECT *, ROW_NUMBER() OVER (PARTITION BY LOWER(user_id), course ORDER BY not_home, section) AS pick FROM member)
+     SELECT user_id, course, section, status FROM ranked WHERE pick=1;"), error = function(e) data.frame())
+  if (!nrow(roster)) return(invisible(0L))
+  # The enrollment each student already holds in each course: the newest one.
+  held <- db_query(
+    "SELECT e.enrollment_id, LOWER(e.user_id) AS user_key, o.course, COALESCE(e.section,'') AS section, COALESCE(e.status,'') AS status
+     FROM enrollments e JOIN course_offerings o ON o.offering_id=e.offering_id
+     WHERE e.enrollment_id IN (SELECT MAX(e2.enrollment_id) FROM enrollments e2
+                               JOIN course_offerings o2 ON o2.offering_id=e2.offering_id
+                               GROUP BY LOWER(e2.user_id), o2.course);")
+  at <- match(paste(tolower(roster$user_id), roster$course), paste(held$user_key, held$course))
+  # Section or status changed: the same enrollment is updated, all at once.
+  changed <- which(!is.na(at) & (roster$section != held$section[at] | roster$status != held$status[at]))
+  if (length(changed)) db_exec("UPDATE enrollments SET section=?, status=? WHERE enrollment_id=?;",
+                               list(roster$section[changed], roster$status[changed], as.integer(held$enrollment_id[at[changed]])))
+  # New to the course: enrolled in the current term's offering, all at once.
+  fresh <- which(is.na(at))
+  if (length(fresh)) {
+    courses <- unique(roster$course[fresh])
+    offering <- setNames(vapply(courses, offering_for, character(1), term = term), courses)
+    db_exec("INSERT OR IGNORE INTO enrollments(offering_id,user_id,section,status) VALUES(?,?,?,?);",
+            list(unname(offering[roster$course[fresh]]), roster$user_id[fresh], roster$section[fresh], roster$status[fresh]))
   }
   invisible(nrow(roster))
 }
@@ -3156,18 +3165,20 @@ ensure_course_gradebook <- function(course) {
   owner <- ifelse(is.na(all$course), "", norm_key(all$course))
   if (any(owner == course)) return(0L)
   shared <- all[!nzchar(owner), , drop = FALSE]
-  for (i in seq_len(nrow(shared))) {
-    r <- shared[i, ]
+  # Copy one shared category and its items; done for each in turn because a
+  # copy's items need the copy's new ID.
+  copy_category <- function(id) {
     db_exec(
       "INSERT INTO gradebook_categories(name,weight,item_count,item_prefix,max_points,source,display_order,drop_lowest,course)
        SELECT name,weight,item_count,item_prefix,max_points,source,display_order,drop_lowest,? FROM gradebook_categories WHERE id=?;",
-      list(course, as.integer(r$id)))
+      list(course, id))
     new_id <- as.integer(db_query("SELECT MAX(id) id FROM gradebook_categories WHERE course=?;", list(course))$id[1])
     db_exec(
       "INSERT INTO gradebook_item_names(category_id,item_index,item_name,item_weight,item_key)
        SELECT ?,item_index,item_name,item_weight,item_key FROM gradebook_item_names WHERE category_id=?;",
-      list(new_id, as.integer(r$id)))
+      list(new_id, id))
   }
+  invisible(lapply(as.integer(shared$id), copy_category))
   nrow(shared)
 }
 # Every course that has students gets its own gradebook. Run at startup.
@@ -3176,8 +3187,7 @@ migrate_gradebooks_per_course <- function() {
     "SELECT DISTINCT course FROM users WHERE COALESCE(is_admin,0)=0 AND COALESCE(is_demo,0)=0 AND TRIM(COALESCE(course,''))<>''
      UNION SELECT DISTINCT course FROM user_environments WHERE TRIM(COALESCE(course,''))<>'';")$course,
     error = function(e) character(0))
-  for (course in unique(norm_key(courses))) ensure_course_gradebook(course)
-  invisible(length(unique(norm_key(courses))))
+  invisible(length(lapply(unique(norm_key(courses)), ensure_course_gradebook)))
 }
 tryCatch(migrate_gradebooks_per_course(), error = function(e) message("migrate_gradebooks_per_course: ", conditionMessage(e)))
 tryCatch(link_flex_question_exams(), error = function(e) message("link_flex_question_exams: ", conditionMessage(e)))
@@ -4351,6 +4361,15 @@ settings_group <- function(key, title, ..., open = FALSE, hint = NULL) {
                  if (!is.null(hint)) tags$span(class = "settings-group-hint", hint)),
     div(class = "settings-group-body", ...)
   )
+}
+
+# A date box that may start empty. Shiny warns whenever a date box is given no
+# date, although an empty box is exactly what is wanted for a date that has not
+# been set; the warning says nothing useful and fills the logs.
+optional_date_input <- function(inputId, label, value = NULL, ...) {
+  date <- suppressWarnings(as.Date(as.character(value %||% NA_character_)[1]))
+  if (length(date) == 1L && !is.na(date)) return(dateInput(inputId, label, value = date, ...))
+  suppressWarnings(dateInput(inputId, label, value = NA, ...))
 }
 
 tutorial_note <- function(title, steps, open = FALSE) {
@@ -7495,7 +7514,7 @@ server <- function(input, output, session) {
       selectInput("edit_pending_uid", "Student:", choices=stu_choices, selected=row$user_id[1]),
       selectInput("edit_pending_section", "Section:", choices=unique(students$section), selected=row$assignment_section[1]),
       selectInput("edit_pending_post", "Job:", choices=post_choices, selected=row$job_post_id[1]),
-      dateInput("edit_pending_date", "Class date:", value=as.Date(row$scheduled_date[1])),
+      optional_date_input("edit_pending_date", "Class date:", value=row$scheduled_date[1]),
       selectInput("edit_pending_timing", "When:", choices=c("Start"="start","During"="during","End"="end","Any"="any"), selected=row$assignment_timing[1]),
       numericInput("edit_pending_wage", "Wage:", value=as.numeric(row$assigned_wage[1]), min=0, step=1),
       footer=tagList(modalButton("Cancel"), actionButton("save_pending_edit_btn", "Save changes", class="btn-primary")),
@@ -14204,11 +14223,11 @@ server <- function(input, output, session) {
                                         "Closed" = "0"),
                             selected = as.character(as.integer(r$bidding_enabled %||% 1L))),
                 fluidRow(
-                  column(3, dateInput("edit_round_open", "Bid opens date:",
+                  column(3, optional_date_input("edit_round_open", "Bid opens date:",
                                       value = open_parts$date)),
                   column(3, textInput("edit_round_open_time", "Opens time (24h HH:MM):",
                                       value = open_parts$time)),
-                  column(3, dateInput("edit_round_close", "Bid closes date:",
+                  column(3, optional_date_input("edit_round_close", "Bid closes date:",
                                       value = close_parts$date)),
                   column(3, textInput("edit_round_close_time", "Closes time (24h HH:MM):",
                                       value = close_parts$time))

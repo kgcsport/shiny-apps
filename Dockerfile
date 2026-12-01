@@ -18,26 +18,9 @@ RUN Rscript --vanilla -e "parse(file='/srv/shiny-server/bonus-pot/app.R'); cat('
 RUN Rscript --vanilla -e "parse(file='/srv/shiny-server/price-war/app.R'); cat('price-war parse OK\n')"
 RUN Rscript --vanilla -e "parse(file='/srv/shiny-server/club-insurance-game/app.R'); cat('risk-insurance parse OK\n')"
 RUN Rscript --vanilla -e "parse(file='/srv/shiny-server/coordination-games/app.R'); cat('coordination-games redirect parse OK\n')"
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-live-score-audit.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-insurance-market.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-token-spend-precision.R
-RUN Rscript --vanilla /srv/shiny-server/tests/risk-insurance-game.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-assignment-wage-award.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-gradebook-ux.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-grade-reweighting.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-policy-submission-review.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-default-extension-products.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-extension-checkout.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-extension-schedule-refresh.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-extension-refund-workflow.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-account-accordion.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-settings-organization.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-bonus-pot-unification.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-game-navigation.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-games-page-activation.R
-RUN Rscript --vanilla /srv/shiny-server/tests/price-war-student-play.R
-RUN Rscript --vanilla /srv/shiny-server/tests/critical-bonus-pot-private-names.R
-RUN Rscript --vanilla /srv/shiny-server/tests/admin-roles.R
-RUN Rscript --vanilla /srv/shiny-server/tests/bonus-pot-public-good.R
+# Fail the image build before publication if a suite fails. The suites run
+# side by side, one per CPU, and print one line each; a failing suite prints
+# the end of its log. The list is tests/build-suites.txt.
+RUN bash /srv/shiny-server/tests/run-all.sh --list /srv/shiny-server/tests/build-suites.txt
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
