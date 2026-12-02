@@ -12095,8 +12095,12 @@ server <- function(input, output, session) {
       tags$p(style = "font-size:.82rem;color:#777;margin-top:-.4rem;",
              "Choose this before any question is funded. Contributions already made stay with the pool they were made in."),
       uiOutput("price_formula_preview"),
+      # Prices students are already paying are only replaced on purpose.
+      checkboxInput("pf_apply_prices",
+                    "Also replace this class's extension and reweight prices with the formula's (leave unticked to keep the prices it has now)",
+                    value = FALSE, width = "100%"),
       actionButton("apply_price_formula_btn", "Apply", class = "btn btn-sm btn-primary",
-                   onclick = "if(!confirm('Apply these numbers to this class? This replaces its wage limit, full-credit points, volunteer wage, pay for a try, and its extension and reweight prices. Exam question prices are not changed.')) return false;"))
+                   onclick = "if(!confirm('Apply these numbers to this class? This replaces its wage limit, full-credit points, volunteer wage and pay for a try. Extension and reweight prices are replaced only if the box above is ticked. Exam question prices are never changed here.')) return false;"))
   })
   output$price_formula_preview <- renderUI({
     req(rv$is_admin)
@@ -12165,12 +12169,19 @@ server <- function(input, output, session) {
     }
     f <- price_formula(p, max(1L, tryCatch(flex_roster_size(), error = function(e) 25L)))
     set_scoped_setting("price_formula_params", as.character(jsonlite::toJSON(p, auto_unbox = TRUE)))
-    set_setting("extension_base_hours", as.character(f$extension$base_hours))
-    set_setting("extension_base_tokens", as.character(f$extension$base_tokens))
-    set_setting("extension_cost_exponent", "1")
-    set_setting("reweight_cost_schedule", f$reweight_formula)
+    # The prices a class already charges are replaced only when asked for.
+    replace_prices <- isTRUE(input$pf_apply_prices)
+    if (replace_prices) {
+      set_setting("extension_base_hours", as.character(f$extension$base_hours))
+      set_setting("extension_base_tokens", as.character(f$extension$base_tokens))
+      set_setting("extension_cost_exponent", "1")
+      set_setting("reweight_cost_schedule", f$reweight_formula)
+    }
     rv$extensions_ver <- rv$extensions_ver + 1L; rv$settings_ver <- rv$settings_ver + 1L
-    showNotification("Applied: wage limit, full-credit points, volunteer wage, pay for a try, and extension and reweight prices now follow these numbers. Exam question prices were not changed.", type = "message")
+    showNotification(paste0("Applied: wage limit, full-credit points, volunteer wage and pay for a try. ",
+                            if (replace_prices) "Extension and reweight prices now follow the formula."
+                            else "Extension and reweight prices were left as they are.",
+                            " Exam question prices were not changed."), type = "message", duration = 8)
   }, ignoreNULL = TRUE)
 
   observeEvent(input$save_extension_pricing_btn, {

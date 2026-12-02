@@ -90,7 +90,11 @@ shiny::testServer(app$server, {
   inputs <- stats::setNames(as.list(unlist(app$PRICE_FORMULA_DEFAULTS)), paste0("pf_", names(app$PRICE_FORMULA_DEFAULTS)))
   do.call(session$setInputs, inputs)
   session$setInputs(econ_wage_upper_limit = 10, econ_full_credit = 30, econ_volunteer_wage = 1)
-  session$setInputs(apply_price_formula_btn = 1L)
+  # Without the box ticked, Apply sets the earning numbers and leaves every price alone.
+  session$setInputs(pf_apply_prices = FALSE, apply_price_formula_btn = 1L); session$flushReact()
+  stopifnot(identical(app$extension_pricing_settings(), before$ext), identical(app$get_setting("reweight_cost_schedule"), "1:2,2:5,3:9,4:14,5:20"),
+            app$wage_upper_limit_value() == 10)
+  session$setInputs(pf_apply_prices = TRUE, apply_price_formula_btn = 2L)
 })
 after <- app$with_setting_context(list(course = "econ 101", sections = "01", scope = "econ 101::01", level = "auto"),
   list(ext = app$extension_pricing_settings(), flex = app$resolve_setting("flex_cost_schedule", "", with_scope = TRUE)$value,
@@ -132,7 +136,7 @@ stopifnot(!in_class(app$reweight_priced_by_gain()), cost("s@test.edu", "Exams", 
 shiny::testServer(app$server, {
   set_admin(rv)
   do.call(session$setInputs, stats::setNames(as.list(unlist(app$PRICE_FORMULA_DEFAULTS)), paste0("pf_", names(app$PRICE_FORMULA_DEFAULTS))))
-  session$setInputs(pf_reweight_by_gain = TRUE, pf_question_pool = "section", apply_price_formula_btn = 2L)
+  session$setInputs(pf_reweight_by_gain = TRUE, pf_question_pool = "section", apply_price_formula_btn = 12L)
 })
 # On: moving 5 points of weight across a 30-point gap is worth 1.5 grade points,
 # so it costs 15. An even student, or a move that does not help, pays the
