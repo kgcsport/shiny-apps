@@ -3968,6 +3968,12 @@ body.tutorial-off .tab-howto, body.tutorial-off .tutorial-note { display:none !i
 .spend-card-label { font-weight: 700; font-size: .95rem; }
 .spend-card-desc  { color: #666; font-size: .82rem; flex: 1; }
 .spend-card-meta  { color: #888; font-size: .78rem; }
+.spend-price { background: #fff; border: 1px solid #e0e0e0; border-radius: 10px; padding: .75rem 1rem; margin-bottom: .6rem; }
+.spend-price h6 { font-weight: 700; color: #951829; margin: 0 0 .35rem; }
+.spend-price p { color: #555; font-size: .86rem; margin: .2rem 0; }
+.spend-price table { width: auto; margin: .3rem 0 .2rem; font-size: .86rem; }
+.spend-price th, .spend-price td { padding: .15rem .9rem .15rem 0 !important; border: 0 !important; }
+.spend-price th { color: #666; font-weight: 600; }
 .spend-card-foot  { margin-top: .5rem; }
 .spend-form-box { background: #fff; border: 1px solid #e0e0e0; border-radius: 10px;
                   padding: 1.1rem 1.2rem; margin-bottom: .5rem; }
@@ -8267,6 +8273,73 @@ server <- function(input, output, session) {
   })
 
   # ── Spend tab ─────────────────────────────────────────────────────────────────
+  # What each spending option costs, written out in full for students. It reads
+  # the same settings the checkout charges from, so it cannot disagree with the
+  # price at purchase.
+  spend_price_schedules <- function(spend_options, fq) {
+    price_table <- function(head, rows) tags$table(class = "table table-sm",
+      tags$thead(tags$tr(lapply(head, tags$th))),
+      tags$tbody(lapply(rows, function(row) tags$tr(lapply(row, tags$td)))))
+    tokens <- function(x) if (length(x) == 1L && is.finite(x)) fmt_token_amount(x) else "—"
+    insurance <- if (isTRUE(spend_options[["insurance"]])) {
+      product <- student_insurance_market()$sale
+      div(class = "spend-price", tags$h6("Pass Insurance"),
+        if (insurance_purchase_is_open(product))
+          tags$p(sprintf("One pass for the next class costs %s tokens. It pays %s tokens once if you pass on a cold call or are fired in a recession that class. One pass per student.",
+                         tokens(as.numeric(product$premium[1])), tokens(as.numeric(product$benefit[1]))))
+        else tags$p("Not on sale right now. When sales open, the premium and what a pass pays are shown here."))
+    }
+    extension <- if (isTRUE(spend_options[["extension"]])) {
+      pricing <- extension_pricing_settings()
+      hours <- sort(unique(c(pricing$step_hours, pricing$shortcuts, pricing$base_hours, pricing$max_hours)))
+      hours <- hours[hours > 0 & hours <= pricing$max_hours]
+      div(class = "spend-price", tags$h6("Assignment Extension"),
+        tags$p(sprintf("Extra time on a problem set, in steps of %s hour%s up to %s hours. The price depends on the length:",
+                       format(pricing$step_hours), if (pricing$step_hours == 1) "" else "s", format(pricing$max_hours))),
+        price_table(c("Length", "Tokens"), lapply(hours, function(h)
+          list(sprintf("%s hour%s", format(h), if (h == 1) "" else "s"), tokens(extension_cost_for_hours(h, pricing))))),
+        tags$p(if (pricing$exponent > 1) "Longer extensions cost more per hour than shorter ones. " else "Every hour costs the same. ",
+               "The exact price for the length you choose is shown before you buy."))
+    }
+    reweight <- if (isTRUE(spend_options[["reweight"]])) {
+      most <- max(1L, get_rw_max_points())
+      total <- vapply(seq_len(most), function(n) suppressWarnings(as.numeric(rw_cost_for_n(n))), numeric(1))
+      used <- rw_points_requested(rv$user_id)
+      div(class = "spend-price", tags$h6("Grade Reweight"),
+        tags$p(sprintf("Move up to %d percentage point%s of weight from one grade category to another. The price depends on how many points you have moved in all:",
+                       most, if (most == 1L) "" else "s")),
+        price_table(c("Points moved in total", "Tokens in total", "This point costs"), lapply(seq_len(most), function(n)
+          list(n, tokens(total[n]), tokens(total[n] - (if (n > 1L) total[n - 1L] else 0))))),
+        tags$p(if (used >= most) sprintf("You have used all %d of your points.", most)
+               else sprintf("You have used %d of %d. Your next point costs %s tokens.", used, most,
+                            tokens(total[used + 1L] - (if (used > 0L) total[used] else 0)))),
+        if (reweight_priced_by_gain())
+          tags$p("If a move would raise your own course grade by more than this price pays for, the price is higher; you see it before you confirm."),
+        tags$p("Your instructor reviews every request. A rejected request is refunded."))
+    }
+    questions <- if (isTRUE(spend_options[["flex_question"]])) {
+      funds <- fq$funds
+      div(class = "spend-price", tags$h6("Candidate Question Fund"),
+        tags$p(sprintf("The class pays together to reveal exam candidate questions, one at a time%s. Any contribution counts; a question is revealed to everyone in the pool when its price is reached.",
+                       if (length(funds) > 1L) ", separately for each exam" else "")),
+        if (!length(funds)) tags$p("No candidate questions are loaded yet.")
+        else if (flex_cost_schedule_hidden_for_scope()) tags$p("Each question's price is shown when it opens for funding.")
+        else lapply(funds, function(fund) {
+          costs <- vapply(seq_len(nrow(fund$questions)), function(n) as.numeric(question_cost_for_n(n, fund$schedule, fund$class_size)), numeric(1))
+          # A price already locked in for a question is the one that applies.
+          locked <- suppressWarnings(as.numeric(fund$questions$unlock_cost))
+          revealed <- !is.na(fund$questions$unlocked_at) & nzchar(as.character(fund$questions$unlocked_at))
+          tagList(
+            if (length(funds) > 1L) tags$p(tags$b(fund$exam_label)),
+            price_table(c("Question", "Tokens from the class", ""), lapply(seq_along(costs), function(n)
+              list(n, tokens(if (is.finite(locked[n]) && locked[n] > 0) locked[n] else costs[n]),
+                   if (revealed[n]) "revealed" else if (identical(n, fund$unlocked_n + 1L)) sprintf("open now: %s paid so far", tokens(fund$funded)) else ""))),
+            tags$p(sprintf("%d student%s share each price.", as.integer(fund$class_size), if (fund$class_size == 1L) "" else "s")))
+        }))
+    }
+    tagList(insurance, extension, reweight, questions)
+  }
+
   output$spend_tab <- renderUI({
     req(rv$authed)
     if (!spending_enabled_for_scope()) {
@@ -8300,6 +8373,7 @@ server <- function(input, output, session) {
           if (spend_options[["reweight"]]) div(class = "spend-card", div(class = "spend-card-icon", "⚖️"), div(class = "spend-card-label", "Grade Reweight"), div(class = "spend-card-desc", "Shift grade weight from one category to another."), div(class = "spend-card-meta", "Instructor reviews all requests"), div(class = "spend-card-foot", actionButton("open_reweight", "Select →", class = "btn btn-sm btn-outline-primary"))),
           if (spend_options[["flex_question"]]) div(class = "spend-card", div(class = "spend-card-icon", "📚"), div(class = "spend-card-label", "Candidate Question Fund"), div(class = "spend-card-desc", "Contribute tokens toward a pooled-section reveal. Unlocked questions are public within that scope."), div(class = "spend-card-meta", fq_status), div(class = "spend-card-foot", actionButton("open_flex_question", "Select →", class = "btn btn-sm btn-outline-primary")))
         ),
+        if (any(spend_options)) tagList(div(class = "sec-label", "Prices"), spend_price_schedules(spend_options, fq)),
         div(class = "sec-label", "Spending History"), uiOutput("spend_history")
       )
     } else {

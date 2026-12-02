@@ -51,3 +51,4 @@ smoke-class-job-market.R
 smoke-live-wordcloud.R
 smoke-review-quiz-payout.R
 student-lite.R
+critical-spend-price-schedules.R
