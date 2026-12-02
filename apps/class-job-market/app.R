@@ -11751,7 +11751,10 @@ server <- function(input, output, session) {
     tbrk   <- input$edit_round_tiebreak %||% "weighted_lottery"
     tok_rv <- if (isTRUE(input$edit_round_delayed_tokens)) 0L else 1L
     allow_multiple <- as.integer(isTRUE(input$edit_round_allow_multiple))
-    pricing_rule <- normalize_wage_pricing_rule(input$edit_round_wage_pricing %||% "pay_as_bid")
+    # The wage rule is set under Wage and bidding rules; saving these controls
+    # keeps whatever the date has. (edit_round_wage_pricing is still honoured
+    # if something sends it.)
+    pricing_rule <- normalize_wage_pricing_rule(input$edit_round_wage_pricing %||% round$wage_pricing_rule[1] %||% "pay_as_bid")
     bidding_enabled <- round_bidding_enabled_for_mode(
       mode, input$edit_round_bidding_enabled %||% "0")
     bid_window <- tryCatch(
@@ -14020,7 +14023,31 @@ server <- function(input, output, session) {
         # ── Volunteer Clearing Wage ───────────────────────────────────────────────
         )),
         part("jobs-wage-rules", settings_group("jobs-wage-rules", "Wage and bidding rules",
-          hint = "Volunteer wage, paid-volunteer limit, hidden wages, draw rules",
+          hint = "How wages are set (pay as bid, second price, random wage), volunteer wage, hidden wages, draw rules",
+        # How wages are set is a property of the class date. It is offered here
+        # as well as under the date's own "Allocation and bidding", because
+        # this is where one looks for it.
+        {
+          wage_round <- tryCatch(active_round_row(), error = function(e) data.frame())
+          if (nrow(wage_round)) {
+            wage_rule_now <- normalize_wage_pricing_rule(wage_round$wage_pricing_rule[1] %||% "pay_as_bid")
+            wage_bidding_now <- identical(as.character(wage_round$assignment_mode[1] %||% "random"), "wage_bidding")
+            div(style = "background:#f8f8f8;border-radius:6px;padding:.6rem .8rem;margin-bottom:.8rem;",
+              selectInput("wage_rule_for_date_input",
+                          sprintf("How wages are set on the selected class date (%s)",
+                                  paste(c(wage_round$label[1] %||% "", wage_round$class_date[1] %||% "")[
+                                    nzchar(c(wage_round$label[1] %||% "", wage_round$class_date[1] %||% ""))][1], collapse = "")),
+                          choices = c(
+                            "Pay as bid: the lowest bidder gets the job and is paid their own bid" = "pay_as_bid",
+                            "Second price: the lowest bidders get the job and are paid the next bid up" = "uniform_second_price",
+                            "Random wage: a wage is drawn; everyone who bid at or below it is in the pool; one is picked and paid the drawn wage" = "random_wage"),
+                          selected = wage_rule_now, width = "100%"),
+              tags$p(style = "color:#555;font-size:.82rem;margin:0;",
+                if (wage_bidding_now) "This date uses wage bidding, so the rule above applies to its draw."
+                else "This date does not use wage bidding yet. Choosing second price or random wage here switches it to wage bidding.",
+                " The next class date starts with the same rule. Under random wage a job stays empty when no bid is at or below the drawn wage; the top of the draw is each job's wage, or the upper wage limit in Economy settings if one is set."))
+          } else tags$p(style = "color:#999;font-size:.85rem;", "Select a class date above to choose how its wages are set.")
+        },
         tags$p(style = "color:#555;font-size:.85rem;",
                "With wage bidding, every volunteer in a job type is paid the same equilibrium wage from the class-date bids — not their own bid, and nobody is rationed out. The wage freezes when the first draw runs. ",
                tags$b("Lowest bid"), " pays the cheapest bid in the job type. ",
@@ -14210,13 +14237,13 @@ server <- function(input, output, session) {
                 checkboxInput("edit_round_allow_multiple",
                   "Allow a student to receive multiple distinct jobs",
                   value = isTRUE(as.integer(r$allow_multiple_jobs %||% 1L) == 1L)),
-                selectInput("edit_round_wage_pricing", "Wage auction pricing:",
-                  choices = c(
-                    "Pay as bid (winner receives own minimum)" = "pay_as_bid",
-                    "Uniform second price (winners receive next losing bid)" = "uniform_second_price",
-                    "Random wage (lottery among bids at or below a randomly drawn wage; slots may go unfilled)" = "random_wage"
-                  ),
-                  selected = normalize_wage_pricing_rule(r$wage_pricing_rule %||% "pay_as_bid")),
+                # How wages are set is chosen in one place only: Wage and bidding
+                # rules, further down this page.
+                tags$p(style = "color:#555;font-size:.85rem;margin:.1rem 0 .6rem;",
+                  tags$b("How wages are set: "),
+                  switch(normalize_wage_pricing_rule(r$wage_pricing_rule %||% "pay_as_bid"),
+                         random_wage = "random wage", uniform_second_price = "second price", "pay as bid"),
+                  ". Change it under Wage and bidding rules below."),
                 selectInput("edit_round_bidding_enabled", "Bidding status:",
                             choices = c("Open now (override schedules)" = "1",
                                         "Open on the schedule below" = "2",
@@ -18105,6 +18132,24 @@ server <- function(input, output, session) {
     rule <- input$vol_clearing_rule_sel %||% "lowest"
     if (!rule %in% c("lowest", "demand", "posted")) rule <- "lowest"
     set_setting("volunteer_clearing_rule", rule)
+    # How wages are set on the selected class date. A rule that works from bids
+    # needs the date to be in wage bidding, so choosing one puts it there.
+    if (!is.null(input$wage_rule_for_date_input) && !isTRUE(rv$impersonating)) {
+      wage_round <- tryCatch(active_round_row(), error = function(e) data.frame())
+      wanted <- normalize_wage_pricing_rule(input$wage_rule_for_date_input)
+      if (nrow(wage_round)) {
+        was <- normalize_wage_pricing_rule(wage_round$wage_pricing_rule[1] %||% "pay_as_bid")
+        was_bidding <- identical(as.character(wage_round$assignment_mode[1] %||% "random"), "wage_bidding")
+        switch_mode <- !was_bidding && !identical(wanted, "pay_as_bid")
+        if (!identical(wanted, was) || switch_mode) {
+          db_exec("UPDATE weekly_rounds SET wage_pricing_rule=?, assignment_mode=CASE WHEN ?=1 THEN 'wage_bidding' ELSE assignment_mode END WHERE id=?;",
+                  list(wanted, as.integer(switch_mode), as.integer(wage_round$id[1])))
+          showNotification(sprintf("%s now sets wages by %s%s.", wage_round$label[1] %||% "The selected class date",
+                                   switch(wanted, random_wage = "random wage", uniform_second_price = "second price", "pay as bid"),
+                                   if (switch_mode) ", and is switched to wage bidding" else ""), type = "message", duration = 8)
+        }
+      }
+    }
     if (!is.null(input$volunteer_paid_cap_input))
       set_scoped_setting("volunteer_paid_cap", if (isTRUE(input$volunteer_paid_cap_input)) "1" else "0")
     if (!is.null(input$bid_no_anchor_input))

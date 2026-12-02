@@ -244,4 +244,25 @@ shiny::testServer(app$server, { set_admin(rv); session$setInputs(redraw_pass_btn
 left <- app$db_query("SELECT status FROM job_assignments WHERE round_id=?;", list(d$rid))
 stopifnot(nrow(left) == 1L, identical(left$status[1], "passed_redrawn"), length(absences(d$rid)) == 0L)
 
+# ── How wages are set is chosen in one place: Wage and bidding rules ─────────
+d <- new_date(90 + nrow(app$db_query("SELECT id FROM weekly_rounds;")), "pay_as_bid")
+app$db_exec("UPDATE weekly_rounds SET assignment_mode='random' WHERE id=?;", list(d$rid))
+rule_of <- function() app$db_query("SELECT assignment_mode m, wage_pricing_rule r FROM weekly_rounds WHERE id=?;", list(d$rid))
+shiny::testServer(app$server, {
+  set_admin(rv); session$flushReact()
+  session$setInputs(config_action = "round_setup"); session$flushReact()
+  page <- paste(as.character(output$config_panel$html), collapse = "")
+  # One control for it on the Class day page, offering random wage, and no second one.
+  stopifnot(lengths(regmatches(page, gregexpr('id="wage_rule_for_date_input"', page, fixed = TRUE))) == 1L,
+            grepl('value="random_wage"', page, fixed = TRUE),
+            !grepl("edit_round_wage_pricing", page, fixed = TRUE), !grepl("Wage auction pricing", page, fixed = TRUE))
+  session$setInputs(vol_clearing_rule_sel = "lowest", wage_rule_for_date_input = "random_wage", save_vol_clearing_btn = 1L); session$flushReact()
+  stopifnot(identical(rule_of()$r, "random_wage"), identical(rule_of()$m, "wage_bidding"))    # and the date is put into wage bidding
+  # Saving the date's other controls keeps the rule.
+  session$setInputs(edit_round_mode = "wage_bidding", edit_round_bidding_enabled = "0", update_round_btn = 1L); session$flushReact()
+  stopifnot(identical(rule_of()$r, "random_wage"), identical(rule_of()$m, "wage_bidding"))
+  session$setInputs(wage_rule_for_date_input = "pay_as_bid", save_vol_clearing_btn = 2L); session$flushReact()
+  stopifnot(identical(rule_of()$r, "pay_as_bid"), identical(rule_of()$m, "wage_bidding"))
+})
+
 cat("critical random wage draw: PASS\n")
