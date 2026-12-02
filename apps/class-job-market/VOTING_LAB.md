@@ -7,9 +7,9 @@ Voting Lab is a no-stakes activity embedded in **Class Job Market → Games & De
 1. Select the correct class/section in the header.
 2. In Games & Demos, select **Voting Lab** as the active game.
 3. Create the seeded game. The defaults are Transit, Housing, and Highway.
-4. Optionally rename the proposals. Review the eligible voter count and adjust A/B/C counts so they add to that count. A warning appears if one group has at least half the voters.
-5. Publish roles. Proposal names and roles then lock for that game.
-6. Open one round at a time. While it is open, monitor only the submitted/eligible count.
+4. Optionally rename the proposals. Name voter groups A/B/C (for example, NIMBY, YUPPIE, or Urbanist) beside their displayed preference orders, then set percentage shares that total 100%. The app shows the projected player counts after rounding to the eligible roster and warns if one group has at least half the voters.
+5. Publish groups. Proposal names, group labels, preferences, and assignments then lock for that game. Students see the custom name plus the underlying A/B/C reference.
+6. Open one round at a time. Student sessions pick up open/close/reveal transitions automatically, and the instructor's submitted/eligible count updates without rebuilding either the setup form or students' in-progress ballots.
 7. Close the round to lock ballots. Results remain hidden.
 8. Reveal aggregate results when ready for discussion. Reopen is available only before reveal.
 9. Repeat methods, then use the comparison dashboard as the projector view.
@@ -27,4 +27,4 @@ Ties are displayed explicitly; the app never selects a random winner. Results an
 
 ## Data and recovery
 
-The feature uses only `voting_games`, `voting_options`, `voting_roles`, `voting_rounds`, and `voting_ballots`. An archived game remains in those tables with its `archived_at` timestamp.
+The feature uses only `voting_games`, `voting_options`, `voting_role_labels`, `voting_roles`, `voting_rounds`, and `voting_ballots`. An archived game remains in those tables with its `archived_at` timestamp.

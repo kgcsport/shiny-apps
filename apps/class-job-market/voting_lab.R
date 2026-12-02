@@ -27,6 +27,14 @@ voting_lab_init <- function(con) {
     UNIQUE(game_id,display_order),
     FOREIGN KEY(game_id) REFERENCES voting_games(game_id)
   )")
+  DBI::dbExecute(con, "CREATE TABLE IF NOT EXISTS voting_role_labels(
+    game_id INTEGER NOT NULL,
+    voter_type TEXT NOT NULL CHECK(voter_type IN ('A','B','C')),
+    label TEXT NOT NULL,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(game_id,voter_type),
+    FOREIGN KEY(game_id) REFERENCES voting_games(game_id)
+  )")
   DBI::dbExecute(con, "CREATE TABLE IF NOT EXISTS voting_roles(
     game_id INTEGER NOT NULL,
     student_id TEXT NOT NULL,
@@ -72,6 +80,27 @@ voting_balanced_counts <- function(n) {
   setNames(base + as.integer(seq_len(3L) <= extra), c("A", "B", "C"))
 }
 
+voting_default_role_shares <- function() setNames(c(34, 33, 33), c("A", "B", "C"))
+
+voting_shares_to_counts <- function(shares, n) {
+  types <- c("A", "B", "C")
+  if (is.null(names(shares))) names(shares) <- types[seq_along(shares)]
+  shares <- suppressWarnings(as.numeric(shares[types])); names(shares) <- types
+  if (anyNA(shares) || any(!is.finite(shares)) || any(shares < 0))
+    stop("Group shares must be nonnegative numbers.")
+  if (abs(sum(shares) - 100) > 1e-7)
+    stop("Group shares must add to 100%.")
+  n <- max(0L, as.integer(n))
+  exact <- n * shares / 100
+  counts <- floor(exact)
+  remaining <- n - sum(counts)
+  if (remaining > 0L) {
+    recipients <- order(-(exact - counts), seq_along(types))[seq_len(remaining)]
+    counts[recipients] <- counts[recipients] + 1L
+  }
+  setNames(as.integer(counts), types)
+}
+
 voting_validate_counts <- function(counts, n) {
   counts <- suppressWarnings(as.integer(counts[c("A", "B", "C")]))
   names(counts) <- c("A", "B", "C")
@@ -85,6 +114,26 @@ voting_majority_warning <- function(counts) {
   total > 0L && any(counts * 2L >= total)
 }
 
+voting_default_role_labels <- function() setNames(paste("Type", c("A", "B", "C")), c("A", "B", "C"))
+
+voting_validate_role_labels <- function(labels) {
+  types <- c("A", "B", "C")
+  if (is.null(names(labels))) names(labels) <- types[seq_along(labels)]
+  labels <- trimws(as.character(labels[types])); names(labels) <- types
+  if (anyNA(labels) || any(!nzchar(labels))) stop("Enter a name for each voter group.")
+  if (anyDuplicated(tolower(labels))) stop("Give each voter group a different name.")
+  labels
+}
+
+voting_get_role_labels <- function(con, game_id) {
+  labels <- voting_default_role_labels()
+  rows <- DBI::dbGetQuery(con,
+    "SELECT voter_type,label FROM voting_role_labels WHERE game_id=? ORDER BY voter_type",
+    params=list(as.integer(game_id)))
+  if (nrow(rows)) labels[rows$voter_type] <- rows$label
+  voting_validate_role_labels(labels)
+}
+
 voting_role_preferences <- function(option_ids) {
   stopifnot(length(option_ids) == 3L)
   list(
@@ -94,10 +143,11 @@ voting_role_preferences <- function(option_ids) {
   )
 }
 
-voting_assign_roles <- function(con, game_id, student_ids, counts, seed = NULL) {
+voting_assign_roles <- function(con, game_id, student_ids, counts, seed = NULL, role_labels = NULL) {
   student_ids <- unique(as.character(student_ids))
   student_ids <- student_ids[nzchar(student_ids)]
   counts <- voting_validate_counts(counts, length(student_ids))
+  role_labels <- if (is.null(role_labels)) voting_get_role_labels(con, game_id) else voting_validate_role_labels(role_labels)
   options <- DBI::dbGetQuery(con,
     "SELECT option_id FROM voting_options WHERE game_id=? ORDER BY display_order",
     params = list(as.integer(game_id)))$option_id
@@ -106,6 +156,10 @@ voting_assign_roles <- function(con, game_id, student_ids, counts, seed = NULL) 
   assigned_types <- sample(rep(names(counts), counts), length(student_ids), replace = FALSE)
   prefs <- voting_role_preferences(options)
   DBI::dbWithTransaction(con, {
+    for (type in names(role_labels)) DBI::dbExecute(con,
+      "INSERT INTO voting_role_labels(game_id,voter_type,label) VALUES(?,?,?)
+       ON CONFLICT(game_id,voter_type) DO UPDATE SET label=excluded.label,updated_at=CURRENT_TIMESTAMP",
+      params=list(as.integer(game_id), type, role_labels[[type]]))
     DBI::dbExecute(con, "DELETE FROM voting_roles WHERE game_id=?", params=list(as.integer(game_id)))
     for (i in seq_along(student_ids)) {
       type <- assigned_types[i]
@@ -134,6 +188,9 @@ voting_create_game <- function(con, scope_key, course, sections, title, created_
     for (i in seq_along(labels)) DBI::dbExecute(con,
       "INSERT INTO voting_options(game_id,label,display_order) VALUES(?,?,?)",
       params=list(game_id, labels[i], i))
+    for (type in c("A","B","C")) DBI::dbExecute(con,
+      "INSERT INTO voting_role_labels(game_id,voter_type,label) VALUES(?,?,?)",
+      params=list(game_id, type, paste("Type", type)))
     game_id
   })
   as.integer(id)

@@ -7999,7 +7999,7 @@ server <- function(input, output, session) {
   })
 
   voting_lab_server(input, output, session, rv, get_con, db_query, db_exec,
-                    current_scope_key, scoped_course, scoped_sections)
+                    current_scope_key, scoped_course, scoped_sections, shared_db_poll)
 
   # ── Games tab ─────────────────────────────────────────────────────────────────
   # Set up game detail toggle observers at server start (inputs may not exist yet;
