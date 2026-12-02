@@ -59,6 +59,9 @@ stopifnot(has(page, "Prices"),
           has(page, "You have used 2 of 5. Your next point costs 4 tokens."),
           # Exam questions: each exam's own prices, in order.
           has(page, "separately for each exam", "Final", "Midterm", "1 6 open now", "2 8", "3 students share each price"))
+# Each option says whether its price builds up over the semester.
+stopifnot(has(page, "Some prices build up over the semester", "Priced each time.", "Cumulative this semester.",
+              "it does not start over at the first price", "Cumulative for the class, within each exam.", "Each exam starts again at its first price."))
 # A student who has bought nothing starts at the first price.
 stopifnot(has(spend_page("a2@test.edu"), "You have used 0 of 5. Your next point costs 2 tokens."))
 

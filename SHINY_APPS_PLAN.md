@@ -175,6 +175,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Decision Log
 
+- **2026-12-02** — Each price list on the Spend page says whether the price is cumulative (Kyle: make clear that token pricing can be cumulative this semester, or however the market works). One bold line per option, written from how the checkout charges: Grade Reweight is cumulative this semester (all the student's non-rejected points in the course count; a new request continues from the last price); Candidate Question Fund is cumulative for the class within each exam; an Assignment Extension is priced each time by its own length; the Pass Insurance premium is set new for each class date. **Unchanged:** every price and charge. **New:** wording only. **Verification:** `tests/critical-spend-price-schedules.R` (the insurance line is not covered: the fixture has insurance off); all 54 suites pass. Not seen in a browser.
+
 - **2026-12-02** — The student Spend page lists what every spending option costs (Kyle: each spend should have its pricing schedule outlined explicitly on the spend page). A "Prices" section sits between the option cards and Spending History: Pass Insurance premium and benefit; Assignment Extension tokens for each standard length up to the longest allowed; Grade Reweight total and per-point cost for every point up to the cap, with how many the student has used and what the next one costs; Candidate Question Fund price of each question, per exam. **Unchanged:** no price, charge, balance or checkout; the section reads the same settings and functions the checkouts charge from (`extension_cost_for_hours`, `rw_cost_for_n`, each exam's question schedule), so it shows fall's prices for fall. An option that is switched off lists nothing, and a question schedule the instructor has hidden stays hidden. **New:** display only. **Verification:** `tests/critical-spend-price-schedules.R`; all 54 suites pass. Not seen in a browser.
 
 - **2026-12-02** — Spring pricing is not in place yet (Kyle). The Economy panel cannot replace any price until `ECONOMY_PRICES_CAN_BE_APPLIED` in `apps/class-job-market/app.R` is set to TRUE: the tick box from the entry below is not shown, and Apply writes only the earning numbers. The panel still shows the formula's prices as spring's proposal beside what is charged now. **In force for fall by default, after this:** fall's own extension, reweight and exam-question prices; pay as bid; no wage limit, floor, full-credit override or question tokens. **The one deliberate change to fall pay:** a fair try pays half the wage (Kyle, 2026-11-27). **Verification:** `tests/critical-price-formula.R`.
@@ -631,6 +633,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-02** (Claude Code) — Added the "cumulative or not" line to each Spend page price list. Wording only. All 54 suites pass. Not seen in a browser.
 
 - **2026-12-02** (Claude Code) — Added the "Prices" section to the student Spend page (`spend_price_schedules` in `apps/class-job-market/app.R`) and `tests/critical-spend-price-schedules.R`. Display only. All 54 suites pass. Not seen in a browser.
 

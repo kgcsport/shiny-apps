@@ -8281,13 +8281,17 @@ server <- function(input, output, session) {
       tags$thead(tags$tr(lapply(head, tags$th))),
       tags$tbody(lapply(rows, function(row) tags$tr(lapply(row, tags$td)))))
     tokens <- function(x) if (length(x) == 1L && is.finite(x)) fmt_token_amount(x) else "—"
+    # Each option says in one line what its price depends on: what you or the
+    # class bought earlier this semester, or nothing but this purchase.
+    how <- function(kind, text) tags$p(class = "spend-price-how", tags$b(kind), " ", text)
     insurance <- if (isTRUE(spend_options[["insurance"]])) {
       product <- student_insurance_market()$sale
       div(class = "spend-price", tags$h6("Pass Insurance"),
         if (insurance_purchase_is_open(product))
           tags$p(sprintf("One pass for the next class costs %s tokens. It pays %s tokens once if you pass on a cold call or are fired in a recession that class. One pass per student.",
                          tokens(as.numeric(product$premium[1])), tokens(as.numeric(product$benefit[1]))))
-        else tags$p("Not on sale right now. When sales open, the premium and what a pass pays are shown here."))
+        else tags$p("Not on sale right now. When sales open, the premium and what a pass pays are shown here."),
+        how("Set new for each class.", "Your instructor sets the premium for each class date. What you bought before does not change it."))
     }
     extension <- if (isTRUE(spend_options[["extension"]])) {
       pricing <- extension_pricing_settings()
@@ -8299,7 +8303,8 @@ server <- function(input, output, session) {
         price_table(c("Length", "Tokens"), lapply(hours, function(h)
           list(sprintf("%s hour%s", format(h), if (h == 1) "" else "s"), tokens(extension_cost_for_hours(h, pricing))))),
         tags$p(if (pricing$exponent > 1) "Longer extensions cost more per hour than shorter ones. " else "Every hour costs the same. ",
-               "The exact price for the length you choose is shown before you buy."))
+               "The exact price for the length you choose is shown before you buy."),
+        how("Priced each time.", "Every extension is priced by its own length. Extensions you bought earlier this semester do not make the next one cost more."))
     }
     reweight <- if (isTRUE(spend_options[["reweight"]])) {
       most <- max(1L, get_rw_max_points())
@@ -8313,6 +8318,7 @@ server <- function(input, output, session) {
         tags$p(if (used >= most) sprintf("You have used all %d of your points.", most)
                else sprintf("You have used %d of %d. Your next point costs %s tokens.", used, most,
                             tokens(total[used + 1L] - (if (used > 0L) total[used] else 0)))),
+        how("Cumulative this semester.", "Every point you have moved in this course this semester counts, across all your requests. A new request starts from the price where your last one stopped; it does not start over at the first price."),
         if (reweight_priced_by_gain())
           tags$p("If a move would raise your own course grade by more than this price pays for, the price is higher; you see it before you confirm."),
         tags$p("Your instructor reviews every request. A rejected request is refunded."))
@@ -8335,7 +8341,10 @@ server <- function(input, output, session) {
               list(n, tokens(if (is.finite(locked[n]) && locked[n] > 0) locked[n] else costs[n]),
                    if (revealed[n]) "revealed" else if (identical(n, fund$unlocked_n + 1L)) sprintf("open now: %s paid so far", tokens(fund$funded)) else ""))),
             tags$p(sprintf("%d student%s share each price.", as.integer(fund$class_size), if (fund$class_size == 1L) "" else "s")))
-        }))
+        }),
+        how(if (length(funds) > 1L) "Cumulative for the class, within each exam." else "Cumulative for the class.",
+            sprintf("A question's price depends on how many questions the class has already revealed%s, not on what you paid yourself.%s",
+                    if (length(funds) > 1L) " for that exam" else "", if (length(funds) > 1L) " Each exam starts again at its first price." else "")))
     }
     tagList(insurance, extension, reweight, questions)
   }
@@ -8373,7 +8382,9 @@ server <- function(input, output, session) {
           if (spend_options[["reweight"]]) div(class = "spend-card", div(class = "spend-card-icon", "⚖️"), div(class = "spend-card-label", "Grade Reweight"), div(class = "spend-card-desc", "Shift grade weight from one category to another."), div(class = "spend-card-meta", "Instructor reviews all requests"), div(class = "spend-card-foot", actionButton("open_reweight", "Select →", class = "btn btn-sm btn-outline-primary"))),
           if (spend_options[["flex_question"]]) div(class = "spend-card", div(class = "spend-card-icon", "📚"), div(class = "spend-card-label", "Candidate Question Fund"), div(class = "spend-card-desc", "Contribute tokens toward a pooled-section reveal. Unlocked questions are public within that scope."), div(class = "spend-card-meta", fq_status), div(class = "spend-card-foot", actionButton("open_flex_question", "Select →", class = "btn btn-sm btn-outline-primary")))
         ),
-        if (any(spend_options)) tagList(div(class = "sec-label", "Prices"), spend_price_schedules(spend_options, fq)),
+        if (any(spend_options)) tagList(div(class = "sec-label", "Prices"),
+        tags$p(class = "spend-price-how", "Some prices build up over the semester and some start fresh with each purchase. Each option below says which."),
+        spend_price_schedules(spend_options, fq)),
         div(class = "sec-label", "Spending History"), uiOutput("spend_history")
       )
     } else {
