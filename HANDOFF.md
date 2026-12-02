@@ -258,7 +258,7 @@ failing suite prints the end of its log. The suites are listed in
 `tests/suites.txt`. `tests/run-unit-tests.R` is not in the list: it fails on
 the same eleven lines with and without recent changes.
 
-All 52 pass at 2026-12-01. Test notes: inside `shiny::testServer`, call the
+All 53 pass at 2026-12-01. Test notes: inside `shiny::testServer`, call the
 app's top-level functions as `app$fn`; `<<-` does not reach outside the block,
 so pass results out through an environment; a nested `testServer` is not
 allowed.
