@@ -29,6 +29,8 @@ shared_sqlite <- shared_sqlite[[1]]
 source(shared_sqlite, local = TRUE)
 source(file.path(dirname(shared_sqlite), "demo_login.R"), local = TRUE)
 source(file.path(this_dir, "insurance.R"), local = TRUE)
+source(file.path(this_dir, "voting_lab.R"), local = TRUE)
+source(file.path(this_dir, "voting_lab_shiny.R"), local = TRUE)
 
 TOKEN_SPEND_STEP <- 0.01
 round_token_spend <- function(x) round(as.numeric(x) + 1e-9, 2)
@@ -489,6 +491,7 @@ ensure_column <- function(table, column_def) {
 
 source(file.path(this_dir, "collective_action.R"), local = TRUE)
 ca_init(get_con())
+voting_lab_init(get_con())
 
 # ── Table init ────────────────────────────────────────────────────────────────
 db_exec("CREATE TABLE IF NOT EXISTS users(
@@ -3637,6 +3640,8 @@ APP_NAME <- get_config("app_name", "Classroom Economy")
 # type "session" — live during class only
 # Semester tools (price-index, flex-pass-app) have moved to the TOOLS list.
 GAMES <- list(
+  list(id = "voting_lab", type = "session", label = "Voting Lab", embedded = TRUE, url = NULL,
+       desc = "Cast real no-stakes ballots under pairwise, agenda, plurality, ranked-choice, approval, and negative voting rules."),
   list(id = "bonus_pot",        type = "either",
        label = "Bonus Pot",     embedded = TRUE, url = "/bonus-pot/",
        desc = "Contribute tokens to a shared pot. The group earns back more when participation is high — but individual incentives push the other way."),
@@ -7993,6 +7998,9 @@ server <- function(input, output, session) {
       type = "message")
   })
 
+  voting_lab_server(input, output, session, rv, get_con, db_query, db_exec,
+                    current_scope_key, scoped_course, scoped_sections, shared_db_poll)
+
   # ── Games tab ─────────────────────────────────────────────────────────────────
   # Set up game detail toggle observers at server start (inputs may not exist yet;
   # observeEvent with ignoreNULL=TRUE handles that safely).
@@ -8106,6 +8114,7 @@ server <- function(input, output, session) {
       switch(active,
         bonus_pot         = uiOutput("embedded_bonus_pot"),
         price_war         = uiOutput("embedded_price_war"),
+        voting_lab        = uiOutput("embedded_voting_lab"),
         `club-insurance-game` = uiOutput("embedded_risk_insurance"),
         div(class = "no-game", "Embedded UI coming soon.")
       )
