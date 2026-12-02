@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<style>body{background-color:white;}</style>
+
+  <title>Voting Lab preview</title>
+  <style>.voting-notice{background:#eef6ff;border:1px solid #9fc5ee;border-radius:7px;padding:.75rem;margin-bottom:1rem}.voting-role{background:#fff8e1;border-left:4px solid #951829;padding:.75rem 1rem;margin:.75rem 0}.voting-admin{border-top:1px solid #ddd;padding-top:1rem}.voting-round{border:1px solid #ddd;border-radius:8px;padding:.75rem;margin:.6rem 0}.voting-result-card{border:2px solid #951829;border-radius:10px;padding:1rem;margin:.8rem 0}.voting-winner{font-size:1.2rem;color:#176b3a}.voting-tie{font-size:1.2rem;color:#9a5b00}.voting-projector{font-size:1.1rem;padding:1rem;border:3px solid #951829;border-radius:12px}.voting-projector blockquote{font-size:1.35rem;border-left:5px solid #951829;padding:.8rem}.voting-cycle{font-size:1.5rem;font-weight:700;text-align:center;padding:1rem;background:#fff3cd}.voting-actions{display:flex;gap:.4rem;flex-wrap:wrap}.voting-strategic{background:#f5edff;border:1px solid #c8a8ef;border-radius:7px;padding:.7rem}</style>
+  <style>body{font-family:system-ui;background:#f4f5f7;margin:0}.head{background:#951829;color:white;padding:16px 28px;font-size:24px;font-weight:700}.wrap{max-width:1200px;margin:24px auto;padding:0 18px}.grid{display:grid;grid-template-columns:1fr 1.35fr;gap:24px}.panel{background:white;border-radius:12px;padding:22px;box-shadow:0 2px 10px #0001}.choice{border:1px solid #ddd;border-radius:8px;padding:12px;margin:8px 0}.btn{display:inline-block;background:#951829;color:white;padding:11px 18px;border-radius:7px;font-weight:700}.table{width:100%;border-collapse:collapse}.table th,.table td{padding:10px;border-bottom:1px solid #ddd;text-align:left}@media(max-width:800px){.grid{grid-template-columns:1fr}}</style>
+</head>
+<html>
+  <body>
+    <div class="head">🎓 Classroom Economy · Games &amp; Demos → Voting Lab</div>
+    <div class="wrap">
+      <div class="grid">
+        <div class="panel">
+          <h2>Student ballot</h2>
+          <div class="voting-notice">This is a no-stakes classroom game. Your choices do not affect jobs, tokens, participation credit, or grades.</div>
+          <div class="voting-role">
+            <strong>Your voter type: A</strong>
+            <br/>
+            Assigned preference: Transit &gt; Housing &gt; Highway
+          </div>
+          <h3>Pairwise comparison: Transit vs Housing</h3>
+          <div class="choice">◉ Transit</div>
+          <div class="choice">○ Housing</div>
+          <div class="btn">Submit ballot</div>
+          <div class="alert alert-success" style="margin-top:16px">Ballot saved. You may revise it until the round closes.</div>
+        </div>
+        <div class="panel voting-projector">
+          <h2>Voting Lab · Results comparison</h2>
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Voting rule</th>
+                <th>Winner</th>
+                <th>Information elicited</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Pairwise agenda 1</td>
+                <td>Highway</td>
+                <td>Relative preference</td>
+              </tr>
+              <tr>
+                <td>Pairwise agenda 2</td>
+                <td>Transit</td>
+                <td>Relative preference and agenda dependence</td>
+              </tr>
+              <tr>
+                <td>Plurality</td>
+                <td>Tie: Transit / Housing / Highway</td>
+                <td>First choice</td>
+              </tr>
+              <tr>
+                <td>Ranked choice</td>
+                <td>Transit</td>
+                <td>Complete ordering</td>
+              </tr>
+              <tr>
+                <td>Approval</td>
+                <td>Housing</td>
+                <td>Acceptability threshold</td>
+              </tr>
+              <tr>
+                <td>Negative voting</td>
+                <td>Highway</td>
+                <td>Strong opposition</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="voting-cycle">Transit → Housing → Highway → Transit</div>
+          <blockquote>
+            <strong>The voters and their assigned preferences did not change. The institution changed the collective outcome.</strong>
+          </blockquote>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>
+</html>
