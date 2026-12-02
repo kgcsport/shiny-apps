@@ -1,7 +1,8 @@
 suppressPackageStartupMessages({library(DBI);library(RSQLite);library(jsonlite)})
 `%||%` <- function(a,b) if(is.null(a)||!length(a)||(length(a)==1L&&is.na(a))) b else a
-source("apps/class-job-market/voting_lab.R")
-source("apps/class-job-market/voting_lab_shiny.R")
+app_dir <- if (dir.exists("apps/class-job-market")) "apps/class-job-market" else "class-job-market"
+source(file.path(app_dir, "voting_lab.R"))
+source(file.path(app_dir, "voting_lab_shiny.R"))
 expect_error <- function(expr, pattern=NULL){e<-tryCatch({force(expr);NULL},error=identity);stopifnot(inherits(e,"error"));if(!is.null(pattern))stopifnot(grepl(pattern,conditionMessage(e),ignore.case=TRUE));invisible(e)}
 path<-tempfile(fileext=".sqlite");con<-dbConnect(SQLite(),path);on.exit({dbDisconnect(con);unlink(path)},add=TRUE)
 voting_lab_init(con);voting_lab_init(con)
