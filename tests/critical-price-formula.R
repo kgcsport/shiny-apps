@@ -78,7 +78,7 @@ shiny::testServer(app$server, {
   set_admin(rv); session$flushReact()
   html <- paste(as.character(output$price_formula_preview$html %||% output$price_formula_preview), collapse = "")
   text <- gsub("<[^>]+>", " ", html)
-  stopifnot(grepl("a proposal, not what students pay", text, fixed = TRUE), grepl("Charged now", text, fixed = TRUE),
+  stopifnot(grepl("proposal, not what students pay", text, fixed = TRUE), grepl("Spring pricing is not switched on", text, fixed = TRUE), grepl("Charged now", text, fixed = TRUE),
             grepl("12 for 24 hours", text, fixed = TRUE),                               # the proposal
             grepl("3 for 24 hours", text, fixed = TRUE),                                # what is in force
             grepl("2, 5, 9, 14, 20 in total for 1 to 5 points", text, fixed = TRUE))
@@ -94,7 +94,21 @@ shiny::testServer(app$server, {
   session$setInputs(pf_apply_prices = FALSE, apply_price_formula_btn = 1L); session$flushReact()
   stopifnot(identical(app$extension_pricing_settings(), before$ext), identical(app$get_setting("reweight_cost_schedule"), "1:2,2:5,3:9,4:14,5:20"),
             app$wage_upper_limit_value() == 10)
-  session$setInputs(pf_apply_prices = TRUE, apply_price_formula_btn = 2L)
+  # Spring pricing is not switched on: even with the box's value sent, nothing is replaced.
+  stopifnot(!isTRUE(app$ECONOMY_PRICES_CAN_BE_APPLIED),
+            !grepl("pf_apply_prices", paste(as.character(output$price_formula_panel$html), collapse = ""), fixed = TRUE))
+  session$setInputs(pf_apply_prices = TRUE, apply_price_formula_btn = 2L); session$flushReact()
+  stopifnot(identical(app$extension_pricing_settings(), before$ext), identical(app$get_setting("reweight_cost_schedule"), "1:2,2:5,3:9,4:14,5:20"))
+})
+# The rest of this file checks what Apply does once spring pricing is switched on.
+app$ECONOMY_PRICES_CAN_BE_APPLIED <- TRUE
+shiny::testServer(app$server, {
+  set_admin(rv)
+  inputs <- stats::setNames(as.list(unlist(app$PRICE_FORMULA_DEFAULTS)), paste0("pf_", names(app$PRICE_FORMULA_DEFAULTS)))
+  do.call(session$setInputs, inputs)
+  session$setInputs(econ_wage_upper_limit = 10, econ_full_credit = 30, econ_volunteer_wage = 1)
+  stopifnot(grepl("pf_apply_prices", paste(as.character(output$price_formula_panel$html), collapse = ""), fixed = TRUE))
+  session$setInputs(pf_apply_prices = TRUE, apply_price_formula_btn = 3L)
 })
 after <- app$with_setting_context(list(course = "econ 101", sections = "01", scope = "econ 101::01", level = "auto"),
   list(ext = app$extension_pricing_settings(), flex = app$resolve_setting("flex_cost_schedule", "", with_scope = TRUE)$value,

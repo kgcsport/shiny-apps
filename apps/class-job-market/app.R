@@ -2682,6 +2682,11 @@ PRICE_FORMULA_LABELS <- c(
 # Exam questions page. The Economy panel neither asks for the exam facts nor
 # changes question prices (Kyle, 2026-11-30). The arithmetic for them stays in
 # price_formula() for analysis.
+# Spring's perk prices are not in use yet (Kyle, 2026-12-02). While this is
+# FALSE the Economy panel only shows what the formula would charge: it offers
+# no way to replace a class's extension or reweight prices, and Apply never
+# writes them. Set it to TRUE when spring pricing is to go live.
+ECONOMY_PRICES_CAN_BE_APPLIED <- FALSE
 PRICE_FORMULA_EXAM_FACTS <- c("final_weight", "question_share", "exam_questions", "exam_answer", "questions_posted", "preview_gain", "decline")
 price_formula_panel_facts <- function() setdiff(names(PRICE_FORMULA_DEFAULTS), PRICE_FORMULA_EXAM_FACTS)
 price_formula_params <- function() {
@@ -12095,12 +12100,13 @@ server <- function(input, output, session) {
       tags$p(style = "font-size:.82rem;color:#777;margin-top:-.4rem;",
              "Choose this before any question is funded. Contributions already made stay with the pool they were made in."),
       uiOutput("price_formula_preview"),
-      # Prices students are already paying are only replaced on purpose.
-      checkboxInput("pf_apply_prices",
+      # Prices students are already paying are only replaced on purpose, and
+      # not at all until spring pricing is switched on.
+      if (isTRUE(ECONOMY_PRICES_CAN_BE_APPLIED)) checkboxInput("pf_apply_prices",
                     "Also replace this class's extension and reweight prices with the formula's (leave unticked to keep the prices it has now)",
                     value = FALSE, width = "100%"),
       actionButton("apply_price_formula_btn", "Apply", class = "btn btn-sm btn-primary",
-                   onclick = "if(!confirm('Apply these numbers to this class? This replaces its wage limit, full-credit points, volunteer wage and pay for a try. Extension and reweight prices are replaced only if the box above is ticked. Exam question prices are never changed here.')) return false;"))
+                   onclick = "if(!confirm('Apply these numbers to this class? This replaces its wage limit, full-credit points, volunteer wage and pay for a try. No extension, reweight or exam question price is changed unless a box above says so and is ticked.')) return false;"))
   })
   output$price_formula_preview <- renderUI({
     req(rv$is_admin)
@@ -12125,8 +12131,11 @@ server <- function(input, output, session) {
     charged <- function(text) tags$div(style = "color:#8a6d3b;font-size:.85rem;", tags$b("Charged now: "), text)
     tagList(
       div(class = "alert alert-warning", style = "font-size:.86rem;",
-          tags$b("The prices below are a proposal, not what students pay. "),
-          "Nothing here is charged until you press Apply. Today each perk's price is set on its own page under \"What students can spend tokens on\"; the \"Charged now\" lines show those. Economy settings is planned to become the one place where extension and reweight prices are set; exam questions keep their own page."),
+          tags$b("The prices below are spring's proposal, not what students pay. "),
+          if (isTRUE(ECONOMY_PRICES_CAN_BE_APPLIED))
+            "Nothing here is charged unless you tick the box below and press Apply."
+          else "Spring pricing is not switched on, so nothing on this page can change a price: Apply sets the earning numbers only.",
+          " Each perk's price is set on its own page under \"What students can spend tokens on\"; the \"Charged now\" lines show those. Economy settings is planned to become the one place where extension and reweight prices are set; exam questions keep their own page."),
       tags$p(tags$b(sprintf("Rate: %s points per percentage point of course grade.", format(round(f$rate, 2), nsmall = 0)))),
       tags$ul(
         tags$li(sprintf("Extension: %s points per hour (%s for 24 hours), on any problem set.",
@@ -12170,7 +12179,7 @@ server <- function(input, output, session) {
     f <- price_formula(p, max(1L, tryCatch(flex_roster_size(), error = function(e) 25L)))
     set_scoped_setting("price_formula_params", as.character(jsonlite::toJSON(p, auto_unbox = TRUE)))
     # The prices a class already charges are replaced only when asked for.
-    replace_prices <- isTRUE(input$pf_apply_prices)
+    replace_prices <- isTRUE(ECONOMY_PRICES_CAN_BE_APPLIED) && isTRUE(input$pf_apply_prices)
     if (replace_prices) {
       set_setting("extension_base_hours", as.character(f$extension$base_hours))
       set_setting("extension_base_tokens", as.character(f$extension$base_tokens))
