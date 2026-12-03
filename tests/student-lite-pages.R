@@ -192,6 +192,9 @@ html <- get("/")$body
 stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account", html, fixed = TRUE),
           grepl('data-view="prices"', html, fixed = TRUE), grepl("api/prices", html, fixed = TRUE),
           grepl('data-view="assignments"', html, fixed = TRUE), grepl("api/assignments", html, fixed = TRUE),
-          lengths(regmatches(html, gregexpr("setInterval", html, fixed = TRUE))) == 1L)
+          # One timer only, and it asks only while Today is the page on screen.
+          lengths(regmatches(html, gregexpr("setInterval", html, fixed = TRUE))) == 1L,
+          grepl("!$('app').hidden && active === 'today') refresh();", html, fixed = TRUE),
+          grepl("if (pages[active]) load(active); else refresh();", html, fixed = TRUE))
 
 cat("student lite pages: PASS\n")

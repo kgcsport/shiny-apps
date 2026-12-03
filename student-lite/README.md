@@ -80,7 +80,9 @@ service for that reason.
 ## More student pages
 
 Tabs at the top of the student page open read-only views. Each is fetched when
-opened or reloaded, never on a timer, and writes nothing.
+opened, when the student comes back to the page, or on Reload; never on a
+timer. Each writes nothing. Only Today, where students act during class,
+checks every 10 seconds, and only while it is the tab on screen.
 
 - **Grades and account** (`GET /api/account`): course grade breakdown, released
   assessment grades, the student's jobs, token history. A grade that must be
