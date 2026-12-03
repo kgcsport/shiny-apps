@@ -259,6 +259,16 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
                     history = rows_of(ledger, function(row) list(date = substr(as.character(row$created_at), 1, 10), type = row$source_type %||% "",
                                                                   note = row$note %||% "", amount = number(row$amount)))))
   }
+  # ── Prices: what each spending option costs, read-only ─────────────────────
+  # The hub's own price lists (spend_price_data), which the Spend tab draws
+  # from too. Buying stays in the main app.
+  prices <- function(user) {
+    scope <- list(course = user$course, sections = user$section, scope_key = scope_key(user))
+    if (!identical(as.character(hub$class_setting("spending_enabled", "1")), "1")) return(list(spending = FALSE))
+    options <- hub$spend_options_for(scope$scope_key)
+    c(list(spending = TRUE, on_hand = number(hub$token_balance_in_course(user$user_id))),
+      hub$spend_price_data(user$user_id, options, hub$fund_question_state(scope), scope$scope_key))
+  }
   save_bids <- function(user, bids) {
     scope <- scope_key(user)
     round <- round_row(scope)
@@ -616,6 +626,8 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     }
     if (method == "GET" && path == "/api/account")
       return(lite_json(hub$with_setting_context(setting_context(user), account(user)), headers = list("Cache-Control" = "no-store")))
+    if (method == "GET" && path == "/api/prices")
+      return(lite_json(hub$with_setting_context(setting_context(user), prices(user))))
     if (method == "POST" && path == "/api/bids") {
       body <- read_body(req)
       if (is.null(body) || !is.list(body$bids)) return(lite_json(list(error = "Bad request"), 400L))

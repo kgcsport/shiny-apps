@@ -4264,6 +4264,229 @@ COOKIE_JS <- HTML("
 })();
 ")
 
+# ── Spending: what is on offer and what it costs ─────────────────────────────
+# Outside the Shiny server so the Spend tab and the fast pages show the same
+# options and the same prices. `scope_key` names the class; `setting` reads a
+# setting for that class.
+SPEND_OPTION_KEYS <- c(insurance="pass_insurance_enabled", extension="extension_spending_enabled",
+                       reweight="reweight_spending_enabled", flex_question="flex_question_spending_enabled")
+class_setting <- function(key, default = NULL) resolve_setting(key, default, with_scope = TRUE)$value
+# Which options the class offers. Insurance is on once the class has sold it or
+# switched it on; the others are on unless switched off.
+spend_options_for <- function(scope_key, setting = class_setting) vapply(names(SPEND_OPTION_KEYS), function(option) {
+  explicit <- setting(SPEND_OPTION_KEYS[[option]], NA_character_)
+  if (!identical(option, "insurance")) return(insurance_enabled_value(explicit, TRUE))
+  insurance_enabled_value(explicit, nrow(db_query("SELECT 1 FROM insurance_products WHERE scope_key=? LIMIT 1;", list(scope_key))) > 0)
+}, logical(1))
+# The next class date a class can buy Pass Insurance for.
+insurance_offer_for <- function(scope_key, query = db_query) {
+  today <- format(Sys.time(), "%Y-%m-%d", tz = get_setting("class_tz", "America/New_York"))
+  query(
+    "SELECT p.*,wr.class_date
+     FROM weekly_rounds wr
+     LEFT JOIN insurance_products p ON p.round_id=wr.id AND p.scope_key=?
+     WHERE wr.class_date>=?
+       AND (p.id IS NOT NULL
+         OR EXISTS (SELECT 1 FROM scope_rounds sr WHERE sr.round_id=wr.id AND sr.scope_key=?)
+         OR EXISTS (SELECT 1 FROM scope_active_rounds sr WHERE sr.round_id=wr.id AND sr.scope_key=?))
+       AND (wr.class_date>? OR COALESCE(p.status,'')<>'settled')
+     ORDER BY wr.class_date,wr.id LIMIT 1;",
+    list(scope_key, today, scope_key, scope_key, today))
+}
+# Every price a student can be charged, as plain text and numbers, read from
+# what the checkouts charge from. An option the class does not offer is NULL.
+# `fund_state` is fund_question_state() for the class.
+spend_price_data <- function(uid, options, fund_state, scope_key, setting = class_setting) {
+  tokens <- function(x) if (length(x) == 1L && is.finite(x)) format(round(as.numeric(x), 3), scientific = FALSE, trim = TRUE) else "—"
+  plural <- function(n, word) sprintf("%s %s%s", format(n), word, if (isTRUE(n == 1)) "" else "s")
+  insurance <- if (isTRUE(options[["insurance"]])) {
+    product <- insurance_offer_for(scope_key)
+    on_sale <- nrow(product) > 0L && identical(as.character(product$status[1]), "open")
+    list(title = "Pass Insurance",
+         lines = if (on_sale) sprintf("One pass for the next class costs %s tokens. It pays %s tokens once if you pass on a cold call or are fired in a recession that class. One pass per student.",
+                                      tokens(as.numeric(product$premium[1])), tokens(as.numeric(product$benefit[1])))
+                 else "Not on sale right now. When sales open, the premium and what a pass pays are shown here.",
+         how = c("Set new for each class.", "Your instructor sets the premium for each class date. What you bought before does not change it."))
+  }
+  extension <- if (isTRUE(options[["extension"]])) {
+    pricing <- extension_pricing_settings()
+    hours <- sort(unique(c(pricing$step_hours, pricing$shortcuts, pricing$base_hours, pricing$max_hours)))
+    hours <- hours[hours > 0 & hours <= pricing$max_hours]
+    list(title = "Assignment Extension",
+         intro = sprintf("Extra time on a problem set, in steps of %s up to %s hours. The price depends on the length:",
+                         plural(pricing$step_hours, "hour"), format(pricing$max_hours)),
+         rows = lapply(hours, function(h) list(length = plural(h, "hour"), tokens = tokens(extension_cost_for_hours(h, pricing)))),
+         lines = paste(if (pricing$exponent > 1) "Longer extensions cost more per hour than shorter ones." else "Every hour costs the same.",
+                       "The exact price for the length you choose is shown before you buy."),
+         how = c("Priced each time.", "Every extension is priced by its own length. Extensions you bought earlier this semester do not make the next one cost more."))
+  }
+  reweight <- if (isTRUE(options[["reweight"]])) {
+    most <- max(1L, get_rw_max_points())
+    total <- vapply(seq_len(most), function(n) suppressWarnings(as.numeric(rw_cost_for_n(n))), numeric(1))
+    each <- total - c(0, total[-most])
+    used <- rw_points_requested(uid)
+    list(title = "Grade Reweight",
+         intro = sprintf("Move up to %s of weight from one grade category to another. The price depends on how many points you have moved in all:",
+                         plural(most, "percentage point")),
+         rows = lapply(seq_len(most), function(n) list(points = as.character(n), total = tokens(total[n]), this = tokens(each[n]))),
+         standing = if (used >= most) sprintf("You have used all %d of your points.", most)
+                    else sprintf("You have used %d of %d. Your next point costs %s tokens.", used, most, tokens(each[used + 1L])),
+         how = c("Cumulative this semester.", "Every point you have moved in this course this semester counts, across all your requests. A new request starts from the price where your last one stopped; it does not start over at the first price."),
+         lines = c(if (reweight_priced_by_gain()) "If a move would raise your own course grade by more than this price pays for, the price is higher; you see it before you confirm.",
+                   "Your instructor reviews every request. A rejected request is refunded."))
+  }
+  questions <- if (isTRUE(options[["flex_question"]])) {
+    funds <- fund_state$funds
+    many <- length(funds) > 1L
+    hidden <- isTRUE(as.integer(setting("flex_cost_schedule_hide", "0") %||% 0L) == 1L)
+    list(title = "Candidate Question Fund",
+         intro = c(sprintf("The class pays together to reveal exam candidate questions, one at a time%s. Any contribution counts; a question is revealed to everyone in the pool when its price is reached.",
+                           if (many) ", separately for each exam" else ""),
+                   if (!length(funds)) "No candidate questions are loaded yet." else if (hidden) "Each question's price is shown when it opens for funding."),
+         funds = if (hidden) list() else lapply(funds, function(fund) {
+           costs <- vapply(seq_len(nrow(fund$questions)), function(n) as.numeric(question_cost_for_n(n, fund$schedule, fund$class_size)), numeric(1))
+           # A price already locked in for a question is the one that applies.
+           locked <- suppressWarnings(as.numeric(fund$questions$unlock_cost))
+           revealed <- !is.na(fund$questions$unlocked_at) & nzchar(as.character(fund$questions$unlocked_at))
+           list(label = fund$exam_label,
+                rows = lapply(seq_along(costs), function(n) list(
+                  question = as.character(n), tokens = tokens(if (is.finite(locked[n]) && locked[n] > 0) locked[n] else costs[n]),
+                  status = if (revealed[n]) "revealed" else if (identical(n, fund$unlocked_n + 1L)) sprintf("open now: %s paid so far", tokens(fund$funded)) else "")),
+                shared = sprintf("%s share each price.", plural(as.integer(fund$class_size), "student")))
+         }),
+         how = c(if (many) "Cumulative for the class, within each exam." else "Cumulative for the class.",
+                 sprintf("A question's price depends on how many questions the class has already revealed%s, not on what you paid yourself.%s",
+                         if (many) " for that exam" else "", if (many) " Each exam starts again at its first price." else "")))
+  }
+  list(insurance = insurance, extension = extension, reweight = reweight, flex_question = questions)
+}
+
+# ── Candidate Question Fund: reading its state ───────────────────────────────
+# Outside the Shiny server so the fast pages read the same state. `scope` is
+# the class being asked about: list(course, sections, scope_key). `setting`
+# reads a setting for that class.
+fund_pool_is_course <- function(scope) {
+  course <- norm_key(scope$course)
+  nzchar(course) && identical(as.character(raw_get_setting(setting_level_key("flex_pool_level", "course", course), "section")), "course")
+}
+fund_key <- function(scope)
+  if (fund_pool_is_course(scope)) paste0(norm_key(scope$course), "::course-pool") else scope$scope_key
+fund_roster_size <- function(scope) {
+  students <- tryCatch(db_query(
+    "SELECT user_id,course,section FROM users WHERE COALESCE(active,1)=1 AND COALESCE(is_admin,0)=0 AND COALESCE(is_demo,0)=0;"),
+    error=function(e)data.frame())
+  if (!nrow(students)) return(1L)
+  in_course <- !nzchar(scope$course) | (!is.na(students$course) & norm_key(students$course) == norm_key(scope$course))
+  if (fund_pool_is_course(scope)) return(max(1L, sum(norm_key(students$course) == norm_key(scope$course))))
+  in_section <- !length(scope$sections) | (!is.na(students$section) & norm_key(students$section) %in% norm_key(scope$sections))
+  max(1L, sum(in_course & in_section))
+}
+# The price schedule for one exam: its own if the class has set one,
+# otherwise the class's schedule.
+fund_exam_schedule_key <- function(exam_key) paste0("flex_cost_schedule__", gradebook_key_of(exam_key))
+fund_schedule_for_exam <- function(exam_key, setting = function(key, default) resolve_setting(key, default, with_scope = TRUE)$value) {
+  own <- trimws(as.character(setting(fund_exam_schedule_key(exam_key), "") %||% ""))
+  if (nzchar(own)) own else setting("flex_cost_schedule", "2,4,6,8,10")
+}
+# Candidate questions this class can see, each with the exam it belongs to,
+# the fund it is paid from, and that fund's state. A question for one
+# section is seen only by that section and is always funded by it.
+fund_question_rows <- function(scope, active_only = TRUE) {
+  course <- scope$course
+  questions <- tryCatch(db_query(
+    "SELECT fq.id, fq.question_text, fq.order_index, COALESCE(fq.active,1) AS active, fq.exam_tag, fq.course,
+            fq.topic,fq.draw_group,fq.draw_count,fq.pool_size,
+            fq.exhibit_json,fq.model_answer,fq.rubric_json,fq.bank_id,fq.bank_question_id,fq.tier,
+            TRIM(COALESCE(fq.exam_item_key,'')) AS exam_item_key, TRIM(COALESCE(fq.section,'')) AS section
+     FROM flex_questions fq
+     WHERE (?='' OR trim(COALESCE(fq.course,''))='' OR LOWER(fq.course)=LOWER(?))
+     ORDER BY fq.order_index ASC, fq.id ASC;",
+    list(course, course)), error=function(e)data.frame())
+  if (nrow(questions) && isTRUE(active_only)) questions <- questions[as.integer(questions$active) == 1L, , drop=FALSE]
+  if (nrow(questions)) questions <- questions[!nzchar(questions$section) |
+                                                norm_key(questions$section) %in% norm_key(scope$sections), , drop=FALSE]
+  if (!nrow(questions)) return(questions)
+  own_section <- nzchar(questions$section) & fund_pool_is_course(scope)
+  questions$fund_key <- fund_key(scope)
+  questions$fund_key[own_section] <- vapply(questions$section[own_section], function(sec) section_scope_key(scope$course, sec), character(1))
+  pool_size <- max(1L, fund_roster_size(scope))
+  questions$class_size <- pool_size
+  if (any(own_section)) {
+    roster <- tryCatch(db_query(
+      "SELECT course,section FROM users WHERE COALESCE(active,1)=1 AND COALESCE(is_admin,0)=0 AND COALESCE(is_demo,0)=0;"),
+      error=function(e)data.frame(course=character(0), section=character(0)))
+    roster <- roster[norm_key(roster$course) == norm_key(course), , drop=FALSE]
+    questions$class_size[own_section] <- vapply(questions$section[own_section], function(sec)
+      max(1L, sum(norm_key(roster$section) == norm_key(sec))), integer(1))
+  }
+  keys <- unique(questions$fund_key)
+  marks <- paste(rep("?", length(keys)), collapse=",")
+  state <- tryCatch(db_query(sprintf(
+    "SELECT question_id, scope_key, unlock_cost, unlocked_at FROM flex_question_scope_state WHERE scope_key IN (%s);", marks),
+    as.list(keys)), error=function(e)data.frame())
+  paid <- tryCatch(db_query(sprintf(
+    "SELECT question_id, scope_key, COALESCE(SUM(amount),0) AS funded FROM flex_question_contributions
+     WHERE scope_key IN (%s) GROUP BY question_id, scope_key;", marks), as.list(keys)), error=function(e)data.frame())
+  at <- function(rows, column, missing) vapply(seq_len(nrow(questions)), function(i) {
+    hit <- if (nrow(rows)) rows[[column]][rows$question_id == questions$id[i] & rows$scope_key == questions$fund_key[i]] else NULL
+    if (length(hit)) hit[1] else missing
+  }, missing)
+  questions$unlock_cost <- at(state, "unlock_cost", NA_real_)
+  questions$unlocked_at <- at(state, "unlocked_at", NA_character_)
+  questions$funded <- at(paid, "funded", 0)
+  # The exam: the gradebook item its key names, or its tag as typed.
+  catalog <- tryCatch(manual_grade_catalog(), error=function(e) data.frame(assignment=character(0), item_key=character(0)))
+  tag <- trimws(as.character(ifelse(is.na(questions$exam_tag), "", questions$exam_tag)))
+  questions$exam_key <- ifelse(nzchar(questions$exam_item_key), questions$exam_item_key, paste0("tag:", tolower(tag)))
+  item_name <- catalog$assignment[match(questions$exam_item_key, catalog$item_key)]
+  questions$exam_label <- ifelse(nzchar(questions$exam_item_key) & !is.na(item_name), item_name,
+                                 ifelse(nzchar(tag), tag, "Candidate questions"))
+  questions
+}
+
+# One fund per exam. Each has its own next question, progress and price
+# sequence. The fields outside `funds` describe the first fund that still
+# has a question to reveal, with counts across every fund, for the places
+# that show one line of status.
+fund_question_state <- function(scope, setting = function(key, default) resolve_setting(key, default, with_scope = TRUE)$value) {
+  questions <- fund_question_rows(scope)
+  empty <- list(questions=data.frame(), unlocked=data.frame(), next_question=data.frame(),
+                total=0L, unlocked_n=0L, class_size=max(1L, fund_roster_size(scope)),
+                target=0, funded=0, remaining=0, scope_key=fund_key(scope), funds=list())
+  if (!nrow(questions)) return(empty)
+  funds <- lapply(unique(questions$exam_key), function(exam) {
+    mine <- questions[questions$exam_key == exam, , drop=FALSE]
+    unlocked_flag <- !is.na(mine$unlocked_at) & nzchar(as.character(mine$unlocked_at))
+    unlocked <- mine[unlocked_flag, , drop=FALSE]
+    locked <- mine[!unlocked_flag, , drop=FALSE]
+    next_q <- if (nrow(locked)) locked[1, , drop=FALSE] else data.frame()
+    unlocked_n <- nrow(unlocked)
+    schedule <- fund_schedule_for_exam(exam, setting)
+    class_size <- if (nrow(next_q)) as.integer(next_q$class_size[1]) else as.integer(mine$class_size[1])
+    target <- 0; funded <- 0
+    if (nrow(next_q)) {
+      stored <- suppressWarnings(as.numeric(next_q$unlock_cost[1]))
+      target <- if (is.finite(stored) && stored > 0) stored else
+        question_cost_for_n(unlocked_n + 1L, schedule, class_size)
+      funded <- as.numeric(next_q$funded[1] %||% 0)
+    }
+    list(exam_key=exam, exam_label=mine$exam_label[1], schedule=schedule,
+         questions=mine, unlocked=unlocked, next_question=next_q,
+         total=nrow(mine), unlocked_n=unlocked_n, class_size=class_size,
+         target=target, funded=funded, remaining=max(0,target-funded),
+         scope_key=if (nrow(next_q)) next_q$fund_key[1] else mine$fund_key[1])
+  })
+  open <- Filter(function(fund) nrow(fund$next_question) > 0, funds)
+  lead <- if (length(open)) open[[1]] else funds[[1]]
+  all_unlocked <- do.call(rbind, lapply(funds, function(fund) fund$unlocked))
+  list(questions=questions, unlocked=all_unlocked,
+       next_question=if (length(open)) lead$next_question else data.frame(),
+       total=nrow(questions), unlocked_n=nrow(all_unlocked), class_size=lead$class_size,
+       target=lead$target, funded=lead$funded, remaining=lead$remaining, scope_key=lead$scope_key,
+       funds=funds)
+}
+
+
 ui <- fluidPage(
   tags$head(
     tags$title(APP_NAME),
@@ -5847,16 +6070,13 @@ server <- function(input, output, session) {
   # and rejects new purchases; purchases already made keep their effect.
   spend_option_labels <- c(insurance="Pass Insurance", extension="Assignment Extension",
                            reweight="Grade Reweight", flex_question="Candidate Question Fund")
-  spend_option_keys <- c(insurance="pass_insurance_enabled", extension="extension_spending_enabled",
-                         reweight="reweight_spending_enabled", flex_question="flex_question_spending_enabled")
+  spend_option_keys <- SPEND_OPTION_KEYS
+  spend_option_flags <- function() spend_options_for(current_scope_key(), get_scoped_setting)
   spend_option_enabled <- function(option) {
     option <- as.character(option %||% "")
     if (!option %in% names(spend_option_keys)) return(TRUE)
-    if (identical(option, "insurance")) return(pass_insurance_enabled_for_scope())
-    explicit <- get_scoped_setting(spend_option_keys[[option]], NA_character_)
-    insurance_enabled_value(explicit, TRUE) # extensions, reweights, and question funding default on
+    spend_option_flags()[[option]]
   }
-  spend_option_flags <- function() vapply(names(spend_option_keys), spend_option_enabled, logical(1))
   spend_option_disabled_message <- function(option)
     sprintf("%s is not offered in this class.", spend_option_labels[[option]])
   active_round_id <- function(query_fn = db_query) {
@@ -6486,92 +6706,18 @@ server <- function(input, output, session) {
     raw <- get_scoped_setting("flex_cost_schedule_hide", "0")
     isTRUE(as.integer(raw %||% 0L) == 1L)
   }
-
-  # The exam-question fund is pooled by section (the default) or across every
-  # section of the course. The choice is stored for the course, so its sections
-  # cannot disagree.
-  flex_pool_is_course <- function() {
-    course <- norm_key(scoped_course())
-    nzchar(course) && identical(as.character(raw_get_setting(setting_level_key("flex_pool_level", "course", course), "section")), "course")
-  }
-  flex_fund_key <- function()
-    if (flex_pool_is_course()) paste0(norm_key(scoped_course()), "::course-pool") else current_scope_key()
-  flex_roster_size <- function() {
-    students <- tryCatch(db_query(
-      "SELECT user_id,course,section FROM users WHERE COALESCE(active,1)=1 AND COALESCE(is_admin,0)=0 AND COALESCE(is_demo,0)=0;"),
-      error=function(e)data.frame())
-    if (flex_pool_is_course())
-      return(max(1L, sum(norm_key(students$course) == norm_key(scoped_course()))))
-    max(1L, nrow(scope_filter_rows(students)))
-  }
-
-  # Every fund key this session's class can pay into: the pool's, and, when the
-  # pool is the whole course, each of its own sections' (for section-only questions).
+  # The fund's rules are the top-level fund_* functions; these pass them this
+  # session's class.
+  flex_scope <- function() list(course = scoped_course(), sections = scoped_sections(), scope_key = current_scope_key())
+  flex_pool_is_course <- function() fund_pool_is_course(flex_scope())
+  flex_fund_key <- function() fund_key(flex_scope())
+  flex_roster_size <- function() fund_roster_size(flex_scope())
   flex_section_fund_key <- function(section) section_scope_key(scoped_course(), section)
   flex_fund_keys <- function()
     unique(c(flex_fund_key(), if (flex_pool_is_course()) vapply(scoped_sections(), flex_section_fund_key, character(1))))
-  # The price schedule for one exam: its own if the class has set one,
-  # otherwise the class's schedule.
-  flex_exam_schedule_key <- function(exam_key) paste0("flex_cost_schedule__", gradebook_key_of(exam_key))
-  flex_cost_schedule_for_exam <- function(exam_key) {
-    own <- trimws(as.character(get_scoped_setting(flex_exam_schedule_key(exam_key), "") %||% ""))
-    if (nzchar(own)) own else flex_cost_schedule_for_scope()
-  }
-  # Candidate questions this class can see, each with the exam it belongs to,
-  # the fund it is paid from, and that fund's state. A question for one
-  # section is seen only by that section and is always funded by it.
-  flex_question_rows <- function(active_only = TRUE) {
-    course <- scoped_course()
-    questions <- tryCatch(db_query(
-      "SELECT fq.id, fq.question_text, fq.order_index, COALESCE(fq.active,1) AS active, fq.exam_tag, fq.course,
-              fq.topic,fq.draw_group,fq.draw_count,fq.pool_size,
-              fq.exhibit_json,fq.model_answer,fq.rubric_json,fq.bank_id,fq.bank_question_id,fq.tier,
-              TRIM(COALESCE(fq.exam_item_key,'')) AS exam_item_key, TRIM(COALESCE(fq.section,'')) AS section
-       FROM flex_questions fq
-       WHERE (?='' OR trim(COALESCE(fq.course,''))='' OR LOWER(fq.course)=LOWER(?))
-       ORDER BY fq.order_index ASC, fq.id ASC;",
-      list(course, course)), error=function(e)data.frame())
-    if (nrow(questions) && isTRUE(active_only)) questions <- questions[as.integer(questions$active) == 1L, , drop=FALSE]
-    if (nrow(questions)) questions <- questions[!nzchar(questions$section) |
-                                                  norm_key(questions$section) %in% norm_key(scoped_sections()), , drop=FALSE]
-    if (!nrow(questions)) return(questions)
-    own_section <- nzchar(questions$section) & flex_pool_is_course()
-    questions$fund_key <- flex_fund_key()
-    questions$fund_key[own_section] <- vapply(questions$section[own_section], flex_section_fund_key, character(1))
-    pool_size <- max(1L, flex_roster_size())
-    questions$class_size <- pool_size
-    if (any(own_section)) {
-      roster <- tryCatch(db_query(
-        "SELECT course,section FROM users WHERE COALESCE(active,1)=1 AND COALESCE(is_admin,0)=0 AND COALESCE(is_demo,0)=0;"),
-        error=function(e)data.frame(course=character(0), section=character(0)))
-      roster <- roster[norm_key(roster$course) == norm_key(course), , drop=FALSE]
-      questions$class_size[own_section] <- vapply(questions$section[own_section], function(sec)
-        max(1L, sum(norm_key(roster$section) == norm_key(sec))), integer(1))
-    }
-    keys <- unique(questions$fund_key)
-    marks <- paste(rep("?", length(keys)), collapse=",")
-    state <- tryCatch(db_query(sprintf(
-      "SELECT question_id, scope_key, unlock_cost, unlocked_at FROM flex_question_scope_state WHERE scope_key IN (%s);", marks),
-      as.list(keys)), error=function(e)data.frame())
-    paid <- tryCatch(db_query(sprintf(
-      "SELECT question_id, scope_key, COALESCE(SUM(amount),0) AS funded FROM flex_question_contributions
-       WHERE scope_key IN (%s) GROUP BY question_id, scope_key;", marks), as.list(keys)), error=function(e)data.frame())
-    at <- function(rows, column, missing) vapply(seq_len(nrow(questions)), function(i) {
-      hit <- if (nrow(rows)) rows[[column]][rows$question_id == questions$id[i] & rows$scope_key == questions$fund_key[i]] else NULL
-      if (length(hit)) hit[1] else missing
-    }, missing)
-    questions$unlock_cost <- at(state, "unlock_cost", NA_real_)
-    questions$unlocked_at <- at(state, "unlocked_at", NA_character_)
-    questions$funded <- at(paid, "funded", 0)
-    # The exam: the gradebook item its key names, or its tag as typed.
-    catalog <- tryCatch(manual_grade_catalog(), error=function(e) data.frame(assignment=character(0), item_key=character(0)))
-    tag <- trimws(as.character(ifelse(is.na(questions$exam_tag), "", questions$exam_tag)))
-    questions$exam_key <- ifelse(nzchar(questions$exam_item_key), questions$exam_item_key, paste0("tag:", tolower(tag)))
-    item_name <- catalog$assignment[match(questions$exam_item_key, catalog$item_key)]
-    questions$exam_label <- ifelse(nzchar(questions$exam_item_key) & !is.na(item_name), item_name,
-                                   ifelse(nzchar(tag), tag, "Candidate questions"))
-    questions
-  }
+  flex_exam_schedule_key <- fund_exam_schedule_key
+  flex_cost_schedule_for_exam <- function(exam_key) fund_schedule_for_exam(exam_key, get_scoped_setting)
+  flex_question_rows <- function(active_only = TRUE) fund_question_rows(flex_scope(), active_only)
 
   # The exams a question can be for: this course's gradebook items. A question
   # whose exam was typed before and matches no item keeps that text as a choice.
@@ -6591,47 +6737,7 @@ server <- function(input, output, session) {
   }
   flex_section_choices <- function() c("Every section" = "", stats::setNames(scoped_sections(), scoped_sections()))
 
-  # One fund per exam. Each has its own next question, progress and price
-  # sequence. The fields outside `funds` describe the first fund that still
-  # has a question to reveal, with counts across every fund, for the places
-  # that show one line of status.
-  flex_question_state <- function() {
-    questions <- flex_question_rows()
-    empty <- list(questions=data.frame(), unlocked=data.frame(), next_question=data.frame(),
-                  total=0L, unlocked_n=0L, class_size=max(1L, flex_roster_size()),
-                  target=0, funded=0, remaining=0, scope_key=flex_fund_key(), funds=list())
-    if (!nrow(questions)) return(empty)
-    funds <- lapply(unique(questions$exam_key), function(exam) {
-      mine <- questions[questions$exam_key == exam, , drop=FALSE]
-      unlocked_flag <- !is.na(mine$unlocked_at) & nzchar(as.character(mine$unlocked_at))
-      unlocked <- mine[unlocked_flag, , drop=FALSE]
-      locked <- mine[!unlocked_flag, , drop=FALSE]
-      next_q <- if (nrow(locked)) locked[1, , drop=FALSE] else data.frame()
-      unlocked_n <- nrow(unlocked)
-      schedule <- flex_cost_schedule_for_exam(exam)
-      class_size <- if (nrow(next_q)) as.integer(next_q$class_size[1]) else as.integer(mine$class_size[1])
-      target <- 0; funded <- 0
-      if (nrow(next_q)) {
-        stored <- suppressWarnings(as.numeric(next_q$unlock_cost[1]))
-        target <- if (is.finite(stored) && stored > 0) stored else
-          question_cost_for_n(unlocked_n + 1L, schedule, class_size)
-        funded <- as.numeric(next_q$funded[1] %||% 0)
-      }
-      list(exam_key=exam, exam_label=mine$exam_label[1], schedule=schedule,
-           questions=mine, unlocked=unlocked, next_question=next_q,
-           total=nrow(mine), unlocked_n=unlocked_n, class_size=class_size,
-           target=target, funded=funded, remaining=max(0,target-funded),
-           scope_key=if (nrow(next_q)) next_q$fund_key[1] else mine$fund_key[1])
-    })
-    open <- Filter(function(fund) nrow(fund$next_question) > 0, funds)
-    lead <- if (length(open)) open[[1]] else funds[[1]]
-    all_unlocked <- do.call(rbind, lapply(funds, function(fund) fund$unlocked))
-    list(questions=questions, unlocked=all_unlocked,
-         next_question=if (length(open)) lead$next_question else data.frame(),
-         total=nrow(questions), unlocked_n=nrow(all_unlocked), class_size=lead$class_size,
-         target=lead$target, funded=lead$funded, remaining=lead$remaining, scope_key=lead$scope_key,
-         funds=funds)
-  }
+  flex_question_state <- function() fund_question_state(flex_scope(), get_scoped_setting)
 
   flex_poll <- shared_db_poll(5000, session,
     checkFunc = function() {
@@ -7157,21 +7263,7 @@ server <- function(input, output, session) {
       list(current_scope_key(), round_id, uid))
   }
 
-  next_insurance_offer <- function(query = db_query) {
-    key <- current_scope_key()
-    today <- format(Sys.time(), "%Y-%m-%d", tz = get_setting("class_tz", "America/New_York"))
-    query(
-      "SELECT p.*,wr.class_date
-       FROM weekly_rounds wr
-       LEFT JOIN insurance_products p ON p.round_id=wr.id AND p.scope_key=?
-       WHERE wr.class_date>=?
-         AND (p.id IS NOT NULL
-           OR EXISTS (SELECT 1 FROM scope_rounds sr WHERE sr.round_id=wr.id AND sr.scope_key=?)
-           OR EXISTS (SELECT 1 FROM scope_active_rounds sr WHERE sr.round_id=wr.id AND sr.scope_key=?))
-         AND (wr.class_date>? OR COALESCE(p.status,'')<>'settled')
-       ORDER BY wr.class_date,wr.id LIMIT 1;",
-      list(key, today, key, key, today))
-  }
+  next_insurance_offer <- function(query = db_query) insurance_offer_for(current_scope_key(), query)
 
   read_student_insurance_market <- function() {
     list(period = insurance_product_for_round(), sale = next_insurance_offer(),
@@ -8277,76 +8369,27 @@ server <- function(input, output, session) {
   # the same settings the checkout charges from, so it cannot disagree with the
   # price at purchase.
   spend_price_schedules <- function(spend_options, fq) {
+    data <- spend_price_data(rv$user_id, spend_options, fq, current_scope_key(), get_scoped_setting)
     price_table <- function(head, rows) tags$table(class = "table table-sm",
       tags$thead(tags$tr(lapply(head, tags$th))),
-      tags$tbody(lapply(rows, function(row) tags$tr(lapply(row, tags$td)))))
-    tokens <- function(x) if (length(x) == 1L && is.finite(x)) fmt_token_amount(x) else "—"
+      tags$tbody(lapply(rows, function(row) tags$tr(lapply(unname(row), tags$td)))))
+    card <- function(option, ...) if (!is.null(data[[option]])) div(class = "spend-price", tags$h6(data[[option]]$title), ...)
     # Each option says in one line what its price depends on: what you or the
     # class bought earlier this semester, or nothing but this purchase.
-    how <- function(kind, text) tags$p(class = "spend-price-how", tags$b(kind), " ", text)
-    insurance <- if (isTRUE(spend_options[["insurance"]])) {
-      product <- student_insurance_market()$sale
-      div(class = "spend-price", tags$h6("Pass Insurance"),
-        if (insurance_purchase_is_open(product))
-          tags$p(sprintf("One pass for the next class costs %s tokens. It pays %s tokens once if you pass on a cold call or are fired in a recession that class. One pass per student.",
-                         tokens(as.numeric(product$premium[1])), tokens(as.numeric(product$benefit[1]))))
-        else tags$p("Not on sale right now. When sales open, the premium and what a pass pays are shown here."),
-        how("Set new for each class.", "Your instructor sets the premium for each class date. What you bought before does not change it."))
-    }
-    extension <- if (isTRUE(spend_options[["extension"]])) {
-      pricing <- extension_pricing_settings()
-      hours <- sort(unique(c(pricing$step_hours, pricing$shortcuts, pricing$base_hours, pricing$max_hours)))
-      hours <- hours[hours > 0 & hours <= pricing$max_hours]
-      div(class = "spend-price", tags$h6("Assignment Extension"),
-        tags$p(sprintf("Extra time on a problem set, in steps of %s hour%s up to %s hours. The price depends on the length:",
-                       format(pricing$step_hours), if (pricing$step_hours == 1) "" else "s", format(pricing$max_hours))),
-        price_table(c("Length", "Tokens"), lapply(hours, function(h)
-          list(sprintf("%s hour%s", format(h), if (h == 1) "" else "s"), tokens(extension_cost_for_hours(h, pricing))))),
-        tags$p(if (pricing$exponent > 1) "Longer extensions cost more per hour than shorter ones. " else "Every hour costs the same. ",
-               "The exact price for the length you choose is shown before you buy."),
-        how("Priced each time.", "Every extension is priced by its own length. Extensions you bought earlier this semester do not make the next one cost more."))
-    }
-    reweight <- if (isTRUE(spend_options[["reweight"]])) {
-      most <- max(1L, get_rw_max_points())
-      total <- vapply(seq_len(most), function(n) suppressWarnings(as.numeric(rw_cost_for_n(n))), numeric(1))
-      used <- rw_points_requested(rv$user_id)
-      div(class = "spend-price", tags$h6("Grade Reweight"),
-        tags$p(sprintf("Move up to %d percentage point%s of weight from one grade category to another. The price depends on how many points you have moved in all:",
-                       most, if (most == 1L) "" else "s")),
-        price_table(c("Points moved in total", "Tokens in total", "This point costs"), lapply(seq_len(most), function(n)
-          list(n, tokens(total[n]), tokens(total[n] - (if (n > 1L) total[n - 1L] else 0))))),
-        tags$p(if (used >= most) sprintf("You have used all %d of your points.", most)
-               else sprintf("You have used %d of %d. Your next point costs %s tokens.", used, most,
-                            tokens(total[used + 1L] - (if (used > 0L) total[used] else 0)))),
-        how("Cumulative this semester.", "Every point you have moved in this course this semester counts, across all your requests. A new request starts from the price where your last one stopped; it does not start over at the first price."),
-        if (reweight_priced_by_gain())
-          tags$p("If a move would raise your own course grade by more than this price pays for, the price is higher; you see it before you confirm."),
-        tags$p("Your instructor reviews every request. A rejected request is refunded."))
-    }
-    questions <- if (isTRUE(spend_options[["flex_question"]])) {
-      funds <- fq$funds
-      div(class = "spend-price", tags$h6("Candidate Question Fund"),
-        tags$p(sprintf("The class pays together to reveal exam candidate questions, one at a time%s. Any contribution counts; a question is revealed to everyone in the pool when its price is reached.",
-                       if (length(funds) > 1L) ", separately for each exam" else "")),
-        if (!length(funds)) tags$p("No candidate questions are loaded yet.")
-        else if (flex_cost_schedule_hidden_for_scope()) tags$p("Each question's price is shown when it opens for funding.")
-        else lapply(funds, function(fund) {
-          costs <- vapply(seq_len(nrow(fund$questions)), function(n) as.numeric(question_cost_for_n(n, fund$schedule, fund$class_size)), numeric(1))
-          # A price already locked in for a question is the one that applies.
-          locked <- suppressWarnings(as.numeric(fund$questions$unlock_cost))
-          revealed <- !is.na(fund$questions$unlocked_at) & nzchar(as.character(fund$questions$unlocked_at))
-          tagList(
-            if (length(funds) > 1L) tags$p(tags$b(fund$exam_label)),
-            price_table(c("Question", "Tokens from the class", ""), lapply(seq_along(costs), function(n)
-              list(n, tokens(if (is.finite(locked[n]) && locked[n] > 0) locked[n] else costs[n]),
-                   if (revealed[n]) "revealed" else if (identical(n, fund$unlocked_n + 1L)) sprintf("open now: %s paid so far", tokens(fund$funded)) else ""))),
-            tags$p(sprintf("%d student%s share each price.", as.integer(fund$class_size), if (fund$class_size == 1L) "" else "s")))
-        }),
-        how(if (length(funds) > 1L) "Cumulative for the class, within each exam." else "Cumulative for the class.",
-            sprintf("A question's price depends on how many questions the class has already revealed%s, not on what you paid yourself.%s",
-                    if (length(funds) > 1L) " for that exam" else "", if (length(funds) > 1L) " Each exam starts again at its first price." else "")))
-    }
-    tagList(insurance, extension, reweight, questions)
+    how <- function(option) tags$p(class = "spend-price-how", tags$b(data[[option]]$how[1]), " ", data[[option]]$how[2])
+    lines <- function(text) lapply(text, tags$p)
+    tagList(
+      card("insurance", lines(data$insurance$lines), how("insurance")),
+      card("extension", lines(data$extension$intro), price_table(c("Length", "Tokens"), data$extension$rows),
+           lines(data$extension$lines), how("extension")),
+      card("reweight", lines(data$reweight$intro),
+           price_table(c("Points moved in total", "Tokens in total", "This point costs"), data$reweight$rows),
+           lines(data$reweight$standing), how("reweight"), lines(data$reweight$lines)),
+      card("flex_question", lines(data$flex_question$intro),
+           lapply(data$flex_question$funds, function(fund) tagList(
+             if (length(data$flex_question$funds) > 1L) tags$p(tags$b(fund$label)),
+             price_table(c("Question", "Tokens from the class", ""), fund$rows), tags$p(fund$shared))),
+           how("flex_question")))
   }
 
   output$spend_tab <- renderUI({

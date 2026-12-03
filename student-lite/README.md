@@ -85,6 +85,9 @@ opened or reloaded, never on a timer, and writes nothing.
 - **Grades and account** (`GET /api/account`): course grade breakdown, released
   assessment grades, the student's jobs, token history. A grade that must be
   revealed shows only its name until the student reveals it in the main app.
+- **Prices** (`GET /api/prices`): what each spending option costs and whether
+  its price is cumulative, from the hub's `spend_price_data`, which the Spend
+  tab draws too. Buying stays in the main app.
 
 ## What it does not do
 

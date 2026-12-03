@@ -68,6 +68,8 @@
   th { text-align: left; color: var(--muted); font-weight: 500; font-size: .8rem; padding: .25rem .5rem .25rem 0; }
   td { padding: .35rem .5rem .35rem 0; border-top: 1px solid var(--line); vertical-align: top; }
   td.n, th.n { text-align: right; padding-right: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td + td, th + th { padding-left: .7rem; }
+  main a { color: var(--accent); }
   tr.group td { font-weight: 650; }
   tr.item td:first-child { padding-left: .9rem; color: var(--muted); }
   .big { font-size: 1.7rem; font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -109,6 +111,7 @@
     <nav class="views" id="views" aria-label="Pages">
       <button type="button" data-view="today" aria-current="page">Today</button>
       <button type="button" data-view="account">Grades and account</button>
+      <button type="button" data-view="prices">Prices</button>
     </nav>
 
     <div id="view-today">
@@ -140,6 +143,11 @@
     <div class="status" id="status" role="status"></div>
     <p class="sub" id="bid-help" hidden>Enter the fewest points you would accept to do each job. Leave a job blank to place no bid on it.</p>
     <form id="bids-form" class="card" hidden></form>
+    </div>
+
+    <div id="view-prices" hidden>
+      <p class="sub">What each way of spending tokens costs. To buy, use the <a href="/class-job-market/">main app</a>. <button class="quiet" type="button" data-reload="prices">Reload</button></p>
+      <div id="prices-body"></div>
     </div>
 
     <div id="view-account" hidden>
@@ -301,7 +309,39 @@
       return { cells: [row.date, [row.type, row.note].filter(Boolean).join(': '), (row.amount >= 0 ? '+' : '') + points(row.amount)] }; }));
   }
 
-  var pages = { account: { path: 'api/account', render: renderAccount } }, loaded = {};
+  function renderPrices(data, box) {
+    function lines(parent, text, cls) { [].concat(text || []).forEach(function (t) { add(parent, 'p', cls ? { 'class': cls } : {}, t); }); }
+    function how(parent, pair) { var p = add(parent, 'p'); add(p, 'strong', {}, pair[0]); p.appendChild(document.createTextNode(' ' + pair[1])); }
+    function rows(list, keys) { return list.map(function (row) { return { cells: keys.map(function (k) { return row[k]; }) }; }); }
+    if (!data.spending) { add(box, 'p', { 'class': 'sub' }, 'Spending is not active for your class.'); return; }
+    add(box, 'p', {}, 'You have ' + points(data.on_hand) + ' tokens on hand.');
+    add(box, 'p', { 'class': 'sub' }, 'Some prices build up over the semester and some start fresh with each purchase. Each option below says which.');
+    var card, any = false;
+    if (data.insurance) { any = true; card = section(box, data.insurance.title); lines(card, data.insurance.lines); how(card, data.insurance.how); }
+    if (data.extension) {
+      any = true; card = section(box, data.extension.title); lines(card, data.extension.intro);
+      table(card, [{ text: 'Length' }, { text: 'Tokens', n: 1 }], rows(data.extension.rows, ['length', 'tokens']));
+      lines(card, data.extension.lines, 'sub'); how(card, data.extension.how);
+    }
+    if (data.reweight) {
+      any = true; card = section(box, data.reweight.title); lines(card, data.reweight.intro);
+      table(card, [{ text: 'Points moved in total' }, { text: 'Tokens in total', n: 1 }, { text: 'This point costs', n: 1 }],
+            rows(data.reweight.rows, ['points', 'total', 'this']));
+      lines(card, data.reweight.standing); how(card, data.reweight.how); lines(card, data.reweight.lines, 'sub');
+    }
+    if (data.flex_question) {
+      any = true; card = section(box, data.flex_question.title); lines(card, data.flex_question.intro);
+      data.flex_question.funds.forEach(function (fund) {
+        if (data.flex_question.funds.length > 1) add(card, 'p', {}, fund.label).style.fontWeight = '650';
+        table(card, [{ text: 'Question' }, { text: 'Tokens from the class', n: 1 }, { text: '' }], rows(fund.rows, ['question', 'tokens', 'status']));
+        lines(card, fund.shared, 'sub');
+      });
+      how(card, data.flex_question.how);
+    }
+    if (!any) add(box, 'p', { 'class': 'sub' }, 'Your class has no spending options switched on.');
+  }
+
+  var pages = { account: { path: 'api/account', render: renderAccount }, prices: { path: 'api/prices', render: renderPrices } }, loaded = {};
   function load(name) {
     var box = $(name + '-body');
     if (!loaded[name]) box.textContent = 'Loading…';
