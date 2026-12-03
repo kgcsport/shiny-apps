@@ -110,13 +110,14 @@ Things a student can do from these pages, each through the hub's own rule:
 reveal a grade that is waiting (`POST /api/reveal`), pay into the Candidate
 Question Fund (`POST /api/contribute`, the hub's `fund_contribute`), buy Pass
 Insurance (`POST /api/insurance`, `insurance_checkout`), and change their
-display name (`POST /api/name`, `set_display_name`). Exam questions updates
+display name (`POST /api/name`, `set_display_name`), and ask for a grade
+reweight (`POST /api/reweight-quote` for the price, then `POST /api/reweight`,
+`reweight_checkout`). Exam questions updates
 within a second while a question is being funded.
 
 ## What it does not do
 
-- For students: extensions, grade reweights, the policy brief, and games stay
-  in the Shiny app.
+- For students: extensions, the policy brief, and games stay in the Shiny app.
 - Students enrolled in more than one course see their primary course only.
 
 ## To put it in front of a class

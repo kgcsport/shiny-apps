@@ -33,7 +33,8 @@ required_contract <- c(
   # The insurance checkout's own switch check lives in insurance_checkout().
   "if (!isTRUE(spend_options_for(scope_key, setting)[[\"insurance\"]]))",
   "if (!spend_option_enabled(\"extension\"))",
-  "if (!spend_option_enabled(\"reweight\"))",
+  # The reweight checkout's switch check lives in reweight_checkout().
+  "if (!isTRUE(spend_options_for(scope_key, setting)[[\"reweight\"]]))",
   "if (!spend_option_enabled(\"flex_question\"))"
 )
 missing <- required_contract[!vapply(required_contract, grepl, logical(1),

@@ -341,8 +341,49 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
       id = as.integer(offer$id[1]), class_date = offer$class_date[1], premium = number(offer$premium[1]), benefit = number(offer$benefit[1]),
       open = identical(as.character(offer$status[1]), "open"),
       bought = nrow(q("SELECT 1 FROM insurance_purchases WHERE product_id=? AND LOWER(user_id)=LOWER(?) LIMIT 1;", list(offer$id[1], user$user_id))) > 0)
-    c(list(spending = TRUE, on_hand = number(hub$token_balance_in_course(user$user_id)), pass = pass),
+    c(list(spending = TRUE, on_hand = number(hub$token_balance_in_course(user$user_id)), pass = pass,
+           reweight_form = if (isTRUE(options[["reweight"]])) reweight_form(user)),
       hub$spend_price_data(user$user_id, options, hub$fund_question_state(scope), scope$scope_key))
+  }
+  # Grade reweight: what the form offers, the price of one request, and the
+  # request itself through the hub's reweight_checkout(). The fast page only
+  # accepts the categories and assignments it offered.
+  reweight_choices <- function() list(
+    category = as.list(as.character(hub$parse_grade_categories()$name)),
+    assignment = as.list(unique(as.character(unlist(hub$get_all_gradebook_items(), use.names = FALSE)))))
+  reweight_form <- function(user) {
+    pending <- hub$rw_pending_request(user$user_id)
+    c(list(max = hub$get_rw_max_points(), remaining = hub$rw_remaining_points(user$user_id),
+           pending = if (nrow(pending)) as.integer(pending$points[1])), reweight_choices())
+  }
+  reweight_request <- function(body) {
+    one <- function(x) if (is.character(x) && length(x) == 1L && !is.na(x)) x else ""
+    level <- one(body$level)
+    points <- suppressWarnings(as.integer(body$points %||% NA))
+    offered <- if (level %in% c("category", "assignment")) unlist(reweight_choices()[[level]]) else character(0)
+    list(ok = nzchar(one(body$from)) && one(body$from) %in% offered && one(body$to) %in% offered && length(points) == 1L && !is.na(points),
+         from = one(body$from), to = one(body$to), level = level, points = points)
+  }
+  reweight_quote <- function(user, body) {
+    ask <- reweight_request(body)
+    if (!ask$ok) return(list(ok = FALSE, message = "Choose what to move from the lists."))
+    if (identical(ask$from, ask$to)) return(list(ok = FALSE, message = "Choose two different things to move weight between."))
+    check <- hub$validate_rw_request_points(user$user_id, ask$points)
+    if (!check$ok) return(list(ok = FALSE, message = check$message))
+    cost <- hub$rw_cost_for_request(user$user_id, ask$points, from = ask$from, to = ask$to, level = ask$level)
+    if (!is.finite(cost) || cost <= 0) return(list(ok = FALSE, message = "Cost not configured for that point value."))
+    list(ok = TRUE, cost = number(cost), on_hand = number(hub$token_balance_in_course(user$user_id)))
+  }
+  reweight_buy <- function(user, body) {
+    ask <- reweight_request(body)
+    if (!ask$ok) return(list(ok = FALSE, message = "Choose what to move from the lists."))
+    # The student confirmed one price; a different price now means ask again.
+    quoted <- suppressWarnings(as.numeric(body$cost %||% NA))
+    now <- tryCatch(hub$rw_cost_for_request(user$user_id, ask$points, from = ask$from, to = ask$to, level = ask$level), error = function(e) NA_real_)
+    if (length(quoted) != 1L || !is.finite(quoted) || !is.finite(now) || abs(quoted - now) > 1e-9)
+      return(list(ok = FALSE, message = "The price changed. Check the price again."))
+    outcome <- hub$reweight_checkout(user$user_id, user$display_name, scope_key(user), ask$from, ask$to, ask$level, ask$points)
+    list(ok = identical(outcome$type, "message"), message = outcome$message)
   }
   buy_pass <- function(user, product_id) {
     outcome <- hub$insurance_checkout(user$user_id, user$display_name, scope_key(user), product_id)
@@ -777,6 +818,16 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     if (method == "POST" && path == "/api/insurance") {
       body <- read_body(req)
       result <- hub$with_setting_context(setting_context(user), { done <- buy_pass(user, body$product_id); c(done, list(prices = prices(user))) })
+      return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
+    }
+    if (method == "POST" && path == "/api/reweight-quote") {
+      body <- read_body(req)
+      result <- hub$with_setting_context(setting_context(user), reweight_quote(user, body))
+      return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
+    }
+    if (method == "POST" && path == "/api/reweight") {
+      body <- read_body(req)
+      result <- hub$with_setting_context(setting_context(user), { done <- reweight_buy(user, body); c(done, list(prices = prices(user))) })
       return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
     }
     if (method == "POST" && path == "/api/name") {

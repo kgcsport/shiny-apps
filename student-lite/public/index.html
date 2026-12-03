@@ -435,6 +435,41 @@
     });
   }
 
+  // Ask to move grade weight: choose, see the price, then confirm that price.
+  function reweightForm(card, f) {
+    if (f.pending) { add(card, 'p', {}, 'You have a ' + f.pending + '-point request waiting for your instructor. You can ask again once it is reviewed.'); return; }
+    if (f.remaining < 1) { add(card, 'p', {}, 'You have used your full allowance of ' + f.max + ' points.'); return; }
+    add(card, 'p', { 'class': 'revealed-head' }, 'Ask to move weight');
+    add(card, 'p', { 'class': 'sub' }, 'You can move ' + f.remaining + ' more of ' + f.max + ' points. Your instructor reviews every request.');
+    var form = add(card, 'form', { 'class': 'pay' });
+    function field(label, node) { var l = add(form, 'label', {}, label + ' '); l.appendChild(node); return node; }
+    function fill(select, list) { select.textContent = ''; list.forEach(function (name) { add(select, 'option', { value: name }, name); }); }
+    var level = field('Between', el('select', { id: 'rw-level' }));
+    add(level, 'option', { value: 'category' }, 'categories');
+    if (f.assignment.length > 1) add(level, 'option', { value: 'assignment' }, 'individual assignments');
+    var from = field('From', el('select', { id: 'rw-from' })), to = field('To', el('select', { id: 'rw-to' }));
+    var pts = field('Points', el('input', { id: 'rw-points', type: 'number', min: '1', max: String(f.remaining), step: '1', value: '1', inputmode: 'numeric' }));
+    add(form, 'button', { type: 'submit' }, 'Check price');
+    var answer = add(card, 'div', { id: 'rw-answer' });
+    function lists() { fill(from, f[level.value]); fill(to, f[level.value]); if (to.options.length > 1) to.selectedIndex = 1; answer.textContent = ''; }
+    level.addEventListener('change', lists); lists();
+    [from, to, pts].forEach(function (node) { node.addEventListener('change', function () { answer.textContent = ''; }); });
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var ask = { level: level.value, from: from.value, to: to.value, points: Number(pts.value) };
+      answer.textContent = 'Checking…';
+      api('POST', 'api/reweight-quote', ask).then(function (res) { return res.json(); }).then(function (q) {
+        answer.textContent = '';
+        if (!q.ok) { add(answer, 'p', { 'class': 'status closed', role: 'status' }, q.message || q.error || 'Could not check the price.'); return; }
+        var words = points(q.cost) + (q.cost === 1 ? ' token' : ' tokens');
+        if (q.on_hand < q.cost) { add(answer, 'p', { 'class': 'sub' }, 'This costs ' + words + '; you have ' + points(q.on_hand) + '.'); return; }
+        add(answer, 'p', {}, 'Moving ' + ask.points + (ask.points === 1 ? ' point' : ' points') + ' from ' + ask.from + ' to ' + ask.to + ' costs ' + words + '. You would have ' + points(q.on_hand - q.cost) + ' left.');
+        confirmButton(answer, 'Submit this request', 'Spend ' + words + ' now? Tokens come back only if your instructor rejects the request. ', 'Yes, submit it',
+          function () { ask.cost = q.cost; return act('api/reweight', ask, 'prices'); });
+      }).catch(function () { answer.textContent = 'Could not reach the server. Nothing was changed.'; });
+    });
+  }
+
   function renderPrices(data, box) {
     function lines(parent, text, cls) { [].concat(text || []).forEach(function (t) { add(parent, 'p', cls ? { 'class': cls } : {}, t); }); }
     function how(parent, pair) { var p = add(parent, 'p'); add(p, 'strong', {}, pair[0]); p.appendChild(document.createTextNode(' ' + pair[1])); }
@@ -463,6 +498,7 @@
       table(card, [{ text: 'Points moved in total' }, { text: 'Tokens in total', n: 1 }, { text: 'This point costs', n: 1 }],
             rows(data.reweight.rows, ['points', 'total', 'this']));
       lines(card, data.reweight.standing); how(card, data.reweight.how); lines(card, data.reweight.lines, 'sub');
+      if (data.reweight_form) reweightForm(card, data.reweight_form);
     }
     if (data.flex_question) {
       any = true; card = section(box, data.flex_question.title); lines(card, data.flex_question.intro);

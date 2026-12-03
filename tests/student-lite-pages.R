@@ -332,6 +332,46 @@ run("UPDATE insurance_products SET status='closed' WHERE id=5;"); run("DELETE FR
 closed <- post("/api/insurance", list(product_id = 5), "ben@test.edu")
 stopifnot(closed$status == 409L, identical(closed$json$message, "Insurance purchases are closed for this class date."), count("SELECT COUNT(*) FROM insurance_purchases;") == 0L)
 
+# ── Grade reweight: the hub's reweight_checkout() ──────────────────────────
+run("DELETE FROM token_ledger WHERE user_id='ben@test.edu';"); ledger("ben@test.edu", 4, 1, "for a reweight")
+form <- get("/api/prices", "ben@test.edu")$json$reweight_form
+ask <- function(points = 1, from = "Exams", to = "Problem Sets", level = "category", ...) list(level = level, from = from, to = to, points = points, ...)
+requests <- function() count("SELECT COUNT(*) FROM grade_reweight_requests WHERE user_id='ben@test.edu';")
+quote <- post("/api/reweight-quote", ask(2), "ben@test.edu")
+stopifnot(form$max == 5L, form$remaining == 5L, is.null(form$pending), all(c("Exams", "Problem Sets") %in% unlist(form$category)),
+          get("/api/prices", "ana@test.edu")$json$reweight_form$remaining == 3L,
+          post("/api/reweight-quote", ask(1))$status == 401L, post("/api/reweight", ask(1, cost = 2))$status == 401L,
+          quote$status == 200L, quote$json$cost == 5, quote$json$on_hand == 4,
+          # Only what the form offered, two different things, within the allowance.
+          post("/api/reweight-quote", ask(1, to = "Not a category"), "ben@test.edu")$status == 409L,
+          post("/api/reweight-quote", ask(1, level = "other"), "ben@test.edu")$status == 409L,
+          post("/api/reweight-quote", ask(1, to = "Exams"), "ben@test.edu")$status == 409L,
+          post("/api/reweight-quote", ask(6), "ben@test.edu")$status == 409L,
+          post("/api/reweight-quote", ask("x"), "ben@test.edu")$status == 409L,
+          # A request needs the price the student was shown, and the tokens.
+          identical(post("/api/reweight", ask(1), "ben@test.edu")$json$message, "The price changed. Check the price again."),
+          identical(post("/api/reweight", ask(1, cost = 1), "ben@test.edu")$json$message, "The price changed. Check the price again."),
+          identical(post("/api/reweight", ask(2, cost = 5), "ben@test.edu")$json$message, "Not enough tokens (need 5, have 4)."),
+          post("/api/reweight", ask(1, to = "Not a category", cost = 2), "ben@test.edu")$status == 409L,
+          requests() == 0L, hub$token_balance_in_course("ben@test.edu", "econ 101") == 4)
+filed <- post("/api/reweight", ask(1, cost = 2), "ben@test.edu")
+row <- hub$db_query("SELECT r.from_category, r.to_category, r.points, r.cost, r.level, r.course, COALESCE(r.status,'pending') status, tl.amount, tl.earning, tl.source_type
+                     FROM grade_reweight_requests r JOIN token_ledger tl ON tl.id=r.ledger_id WHERE r.user_id='ben@test.edu';")
+stopifnot(filed$status == 200L, identical(filed$json$message, "Request submitted (2 tokens spent). Your instructor will review it."),
+          nrow(row) == 1L, row$from_category == "Exams", row$to_category == "Problem Sets", row$points == 1L, row$cost == 2, row$level == "category",
+          row$course == "econ 101", row$status == "pending", row$amount == -2, row$earning == 0L, row$source_type == "grade_reweight",
+          filed$json$prices$on_hand == 2, filed$json$prices$reweight_form$pending == 1L,
+          # One request at a time.
+          identical(post("/api/reweight", ask(1, cost = 3), "ben@test.edu")$json$message, "You already have a grade-reweight request awaiting instructor review."),
+          requests() == 1L, hub$token_balance_in_course("ben@test.edu", "econ 101") == 2)
+# Switched off for the class: no form and no request.
+run("UPDATE grade_reweight_requests SET status='approved' WHERE user_id='ben@test.edu';")
+hub$set_setting("reweight_spending_enabled", "0")
+off <- post("/api/reweight", ask(1, cost = 3), "ben@test.edu")
+stopifnot(is.null(get("/api/prices", "ben@test.edu")$json$reweight_form), off$status == 409L,
+          identical(off$json$message, "Grade Reweight is not offered in this class."), requests() == 1L)
+hub$set_setting("reweight_spending_enabled", "1")
+
 # ── Display name: the hub's set_display_name() ─────────────────────────────
 stopifnot(post("/api/name", list(name = "X"))$status == 401L, post("/api/name", list(name = "   "), "ana@test.edu")$status == 409L,
           post("/api/name", list(name = list("a", "b")), "ana@test.edu")$status == 409L)
@@ -353,6 +393,7 @@ stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account",
           grepl("$('app').hidden || (active !== 'today' && !fund) || asking) return;", html, fixed = TRUE),
           grepl("var fund = active === 'questions' && liveFund;", html, fixed = TRUE),
           grepl('data-view="questions"', html, fixed = TRUE), grepl("api/insurance", html, fixed = TRUE), grepl("api/name", html, fixed = TRUE),
+          grepl("api/reweight-quote", html, fixed = TRUE), grepl("act('api/reweight', ask, 'prices')", html, fixed = TRUE),
           grepl("api/reveal", html, fixed = TRUE), grepl("api/contribute", html, fixed = TRUE),
           grepl("api('GET', 'api/changed')", html, fixed = TRUE), grepl("api('GET', 'api/changed')", get("/tracker")$body, fixed = TRUE),
           grepl("if (pages[active]) load(active); else refresh();", html, fixed = TRUE))

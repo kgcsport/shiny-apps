@@ -100,6 +100,28 @@ bob_policy <- bob_grade$items[bob_grade$items$category_name == "Policy Project",
 stopifnot(all.equal(bob_policy$item_weight, c(20,35), tolerance=1e-8) == TRUE)
 stopifnot(bob_grade$overall > 85)
 
+# The Spend tab's Submit button files a request through reweight_checkout():
+# one debit, one pending request, and no second request while it waits.
+app$db_exec("INSERT OR REPLACE INTO users(user_id,display_name,is_admin,course,section,active,is_demo) VALUES('cara@test.edu','cara',0,'ECON 342','01',1,0);")
+app$token_credit("cara@test.edu", "cara", 6, 1L, "participation", NA, "for a reweight")
+submit <- function(points, click) shiny::testServer(app$server, {
+  rv$authed <- TRUE; rv$user_id <- "cara@test.edu"; rv$name <- "cara"; rv$course <- "ECON 342"; rv$section <- "01"
+  rv$is_admin <- FALSE; rv$is_demo <- FALSE; rv$active_course <- "ECON 342"; rv$active_section <- "01"; rv$active_sections <- "01"
+  session$setInputs(rw_level="category", rw_from="Problem Sets", rw_to="Policy Project", rw_points=points, submit_reweight=click)
+  session$flushReact()
+})
+cara_requests <- function() app$db_query("SELECT r.points, r.cost, r.level, COALESCE(r.status,'pending') status, tl.amount, tl.source_type
+  FROM grade_reweight_requests r JOIN token_ledger tl ON tl.id=r.ledger_id WHERE r.user_id='cara@test.edu';")
+submit(5, 1L)   # 20 tokens; she has 6
+stopifnot(nrow(cara_requests()) == 0L)
+submit(2, 2L)
+filed <- cara_requests()
+stopifnot(nrow(filed) == 1L, filed$points == 2L, filed$cost == 5, filed$level == "category", filed$status == "pending",
+          filed$amount == -5, filed$source_type == "grade_reweight")
+submit(1, 3L)
+stopifnot(nrow(cara_requests()) == 1L,
+          app$db_query("SELECT COALESCE(SUM(amount),0) t FROM token_ledger WHERE user_id='cara@test.edu';")$t == 1)
+
 source_text <- paste(readLines(app_path, warn=FALSE), collapse="\n")
 stopifnot(grepl('type="button"', source_text, fixed=TRUE))
 stopifnot(grepl("{priority:'event'});return false;", source_text, fixed=TRUE))

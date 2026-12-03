@@ -4531,6 +4531,43 @@ insurance_checkout <- function(uid, dname, scope_key, product_id, setting = clas
   })
 }
 
+# ── Grade reweight checkout ──────────────────────────────────────────────────
+# Outside the Shiny server so the fast page files the same request. Checks,
+# price, debit and request row are the ones the Spend tab has always used.
+# Returns the message to show; type "message" means the request was filed.
+reweight_checkout <- function(uid, dname, scope_key, from, to, level, points, setting = class_setting) {
+  if (!identical(as.character(setting("spending_enabled", "1")), "1"))
+    return(list(message = "Spending options are not active for this class environment.", type = "warning"))
+  if (!isTRUE(spend_options_for(scope_key, setting)[["reweight"]]))
+    return(list(message = "Grade Reweight is not offered in this class.", type = "warning"))
+  if (nrow(rw_pending_request(uid)))
+    return(list(message = "You already have a grade-reweight request awaiting instructor review.", type = "warning"))
+  from <- from %||% ""; to <- to %||% ""; level <- level %||% "category"
+  if (identical(from, to))
+    return(list(message = if (level == "assignment") "From and to assignments must differ." else "From and to categories must differ.", type = "error"))
+  point_check <- validate_rw_request_points(uid, points %||% 1)
+  if (!point_check$ok) return(list(message = point_check$message, type = "error"))
+  pts <- point_check$points
+  cost <- rw_cost_for_request(uid, pts, from = from, to = to, level = level) %||% 0
+  if (is.na(cost)) cost <- 0
+  bal <- token_balance_in_course(uid)
+  if (cost <= 0) return(list(message = "Cost not configured for that point value.", type = "error"))
+  if (bal < cost)
+    return(list(message = sprintf("Not enough tokens (need %d, have %d).", as.integer(cost), as.integer(bal)), type = "error"))
+  lid <- token_credit(uid, dname, -abs(cost), 0L, "grade_reweight", NA,
+                      note = sprintf("[%s] %s → %s, %d pt", level, from, to, pts))
+  inserted <- db_exec(
+    "INSERT INTO grade_reweight_requests(user_id,from_category,to_category,points,cost,ledger_id,level,course)
+     VALUES(?,?,?,?,?,?,?,?);",
+    list(uid, from, to, pts, cost, as.integer(lid %||% NA_integer_), level, gradebook_course(uid)))
+  if (!identical(as.integer(inserted), 1L)) {
+    token_credit(uid, dname, cost, 0L, "grade_reweight_refund", as.integer(lid %||% NA_integer_),
+                 "Automatic refund: another grade-reweight request is already pending")
+    return(list(message = "Another grade-reweight request is already pending; your attempted request was not submitted and the tokens were restored.", type = "warning"))
+  }
+  list(message = sprintf("Request submitted (%d tokens spent). Your instructor will review it.", as.integer(cost)), type = "message")
+}
+
 # ── Candidate Question Fund: reading its state ───────────────────────────────
 # Outside the Shiny server so the fast pages read the same state. `scope` is
 # the class being asked about: list(course, sections, scope_key). `setting`
@@ -9328,54 +9365,15 @@ server <- function(input, output, session) {
     rv$spend_mode <- NULL
   })
 
+  # The rule is reweight_checkout(); this passes it the signed-in student and
+  # the form, and shows its answer.
   observeEvent(input$submit_reweight, {
     req(rv$authed, rv$user_id)
     if (rv$is_demo) { showNotification("Demo mode.", type = "warning"); return() }
-    if (!spending_enabled_for_scope()) { showNotification(spending_disabled_message, type = "warning"); return() }
-    if (!spend_option_enabled("reweight")) { showNotification(spend_option_disabled_message("reweight"), type = "warning"); return() }
-    if (nrow(rw_pending_request(rv$user_id))) {
-      showNotification("You already have a grade-reweight request awaiting instructor review.", type = "warning")
-      return()
-    }
-    from  <- input$rw_from %||% ""
-    to    <- input$rw_to   %||% ""
-    level <- input$rw_level %||% "category"
-    if (identical(from, to)) {
-      showNotification(
-        if (level == "assignment") "From and to assignments must differ."
-        else "From and to categories must differ.",
-        type = "error"); return()
-    }
-    point_check <- validate_rw_request_points(rv$user_id, input$rw_points %||% 1)
-    if (!point_check$ok) {
-      showNotification(point_check$message, type = "error")
-      return()
-    }
-    pts <- point_check$points
-    cost <- rw_cost_for_request(rv$user_id, pts, from = from, to = to, level = level) %||% 0
-    if (is.na(cost)) cost <- 0
-    bal  <- isolate(token_bal())
-    if (cost <= 0) { showNotification("Cost not configured for that point value.", type = "error"); return() }
-    if (bal < cost) {
-      showNotification(sprintf("Not enough tokens (need %d, have %d).", as.integer(cost), as.integer(bal)),
-                       type = "error"); return()
-    }
-    lid <- token_debit(rv$user_id, rv$name, cost, "grade_reweight", NA,
-                       note = sprintf("[%s] %s → %s, %d pt", level, from, to, pts))
-    inserted <- db_exec(
-      "INSERT INTO grade_reweight_requests(user_id,from_category,to_category,points,cost,ledger_id,level,course)
-       VALUES(?,?,?,?,?,?,?,?);",
-      list(rv$user_id, from, to, pts, cost, as.integer(lid %||% NA_integer_), level, gradebook_course(rv$user_id)))
-    if (!identical(as.integer(inserted), 1L)) {
-      token_credit(rv$user_id, rv$name, cost, 0L, "grade_reweight_refund", as.integer(lid %||% NA_integer_),
-                   "Automatic refund: another grade-reweight request is already pending")
-      showNotification("Another grade-reweight request is already pending; your attempted request was not submitted and the tokens were restored.", type = "warning")
-      return()
-    }
-    showNotification(
-      sprintf("Request submitted (%d tokens spent). Your instructor will review it.", as.integer(cost)),
-      type = "message")
-    rv$spend_mode <- NULL
+    outcome <- reweight_checkout(rv$user_id, rv$name, current_scope_key(), input$rw_from, input$rw_to,
+                                 input$rw_level, input$rw_points, setting = get_scoped_setting)
+    showNotification(outcome$message, type = outcome$type)
+    if (identical(outcome$type, "message")) rv$spend_mode <- NULL
   })
 
   # Pay into one exam's fund. The rule is fund_contribute(); this passes it
