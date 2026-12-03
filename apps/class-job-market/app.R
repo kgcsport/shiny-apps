@@ -4268,6 +4268,12 @@ COOKIE_JS <- HTML("
 # Outside the Shiny server so the Spend tab and the fast pages show the same
 # options and the same prices. `scope_key` names the class; `setting` reads a
 # setting for that class.
+# A token amount as students read it: exact to the cent, no trailing zeros.
+fmt_token_amount <- function(x) {
+  x <- suppressWarnings(as.numeric(x))
+  if (!is.finite(x)) return("0")
+  format(round(x, 3), scientific = FALSE, trim = TRUE)
+}
 SPEND_OPTION_KEYS <- c(insurance="pass_insurance_enabled", extension="extension_spending_enabled",
                        reweight="reweight_spending_enabled", flex_question="flex_question_spending_enabled")
 class_setting <- function(key, default = NULL) resolve_setting(key, default, with_scope = TRUE)$value
@@ -4297,7 +4303,7 @@ insurance_offer_for <- function(scope_key, query = db_query) {
 # what the checkouts charge from. An option the class does not offer is NULL.
 # `fund_state` is fund_question_state() for the class.
 spend_price_data <- function(uid, options, fund_state, scope_key, setting = class_setting) {
-  tokens <- function(x) if (length(x) == 1L && is.finite(x)) format(round(as.numeric(x), 3), scientific = FALSE, trim = TRUE) else "—"
+  tokens <- function(x) if (length(x) == 1L && is.finite(x)) fmt_token_amount(x) else "—"
   plural <- function(n, word) sprintf("%s %s%s", format(n), word, if (isTRUE(n == 1)) "" else "s")
   insurance <- if (isTRUE(options[["insurance"]])) {
     product <- insurance_offer_for(scope_key)
@@ -4447,10 +4453,10 @@ fund_contribute <- function(uid, name, scope, exam_key = NULL, requested_raw = 0
          unlocked_at=COALESCE(flex_question_scope_state.unlocked_at,CURRENT_TIMESTAMP);",
       list(qid, scope_key, target))
   done(if (unlocked_now)
-         sprintf("You contributed %s tokens. Question #%d is now public!", format(round(amount, 3), scientific = FALSE, trim = TRUE), question_number)
+         sprintf("You contributed %s tokens. Question #%d is now public!", fmt_token_amount(amount), question_number)
        else
-         sprintf("You contributed %s tokens. %s remain.", format(round(amount, 3), scientific = FALSE, trim = TRUE),
-                 format(round(max(0, target-new_total), 3), scientific = FALSE, trim = TRUE)),
+         sprintf("You contributed %s tokens. %s remain.", fmt_token_amount(amount),
+                 fmt_token_amount(max(0, target-new_total))),
        "message", changed = TRUE)
 }
 
@@ -7315,12 +7321,6 @@ server <- function(input, output, session) {
 
   token_debit <- function(uid, dname, amount, source_type, source_id = NA, note = "") {
     token_credit(uid, dname, -abs(amount), 0L, source_type, source_id, note)
-  }
-
-  fmt_token_amount <- function(x) {
-    x <- suppressWarnings(as.numeric(x))
-    if (!is.finite(x)) return("0")
-    format(round(x, 3), scientific = FALSE, trim = TRUE)
   }
 
   insurance_product_for_round <- function(round_id = NULL) {
