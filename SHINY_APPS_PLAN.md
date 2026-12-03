@@ -634,6 +634,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Work Log
 
+- **2026-12-03** (Claude Code) — Drafted `RULES_EXTRACTION_PLAN.md`: moving the rules out of `app.R` into a file both Shiny and the fast pages load. A draft for Kyle; nothing built. Measured: the rules file saves the fast service about 20 MB; the real memory and processor saving is students not holding Shiny sessions (about 17 MB and 1% of a core each).
+
 - **2026-12-03** (Claude Code) — Added `scripts/reclaim.sh release [tag]`: `promote`, then `lite`, stopping before `lite` if the promote fails (Kyle: one option that promotes and sets lite). No app change. Checked with a stand-in `docker`: the commands run in order, and a failed pull restores `.env` and leaves the fast pages alone. Not run on Reclaim.
 
 - **2026-12-02** (Claude Code) — Added the "cumulative or not" line to each Spend page price list. Wording only. All 54 suites pass. Not seen in a browser.
@@ -1242,6 +1244,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 6. Promote Voting Lab only after the walkthrough and rehearsal pass; retain the recoverable archive/reset path and do not migrate or write jobs, tokens, participation/completion records, or grades.
 
 ## Questions for Kyle
+
+- **Rules file (2026-12-03):** approve the order in `RULES_EXTRACTION_PLAN.md`? Is winter break the window, with a staging rehearsal class? Should Codex hold `app.R` changes while the first step lands?
 
 - **Enrollment IDs and the Cloudflare sync (2026-11-28).** Decisions are in `ENROLLMENT_ID_DESIGN.md`. Still needed: the repository with the Worker's code, and whether there is one Worker per course or one for all.
 - **Preview gain (2026-11-26).** How much better does a student do on an exam question for having seen it beforehand? Provisionally 20 points out of 100.
