@@ -146,10 +146,52 @@ none <- get("/api/prices", "ana@test.edu")$json
 stopifnot(identical(none$spending, FALSE), identical(names(none), "spending"))
 invisible(Map(hub$set_setting, c("reweight_spending_enabled", "flex_cost_schedule_hide", "spending_enabled"), c("1", "0", "1")))
 
+# ── Assignments ─────────────────────────────────────────────────────────────
+run("DELETE FROM problem_sets;")
+run("INSERT INTO problem_sets(name,original_deadline,cloudflare_assignment_id,active) VALUES('PS1','2026-11-01T23:59:00Z','ps1',1),('PS2','2026-12-10T23:59:00Z','ps2',1),('PS3','2026-12-17T23:59:00Z','ps3',1),('Old','2026-09-01','old',0);")
+before <- contents()
+stopifnot(get("/api/assignments")$status == 401L)
+# With no portal configured: every posted set without a grade, due as the app
+# has it. Ana has a PS1 grade, so PS1 is not listed for her; Ben's is his own.
+hub$assignment_review_configured <- function() FALSE
+plain <- get("/api/assignments", "ana@test.edu")$json
+stopifnot(identical(names_of(plain$pending), c("PS2", "PS3")), identical(field(plain$pending, "stage"), rep("Submit problem set", 2)),
+          identical(plain$pending[[1]]$due, "2026-12-10T23:59:00Z"), grepl("unavailable", plain$note))
+# With the portal: a final submission clears a set, an uploaded PDF moves it
+# to self-grading, and the portal's dates replace the app's. The hub's own
+# function decides, from this student's rows only.
+calls <- 0L
+hub$assignment_review_configured <- function() TRUE
+hub$assignment_review_assignments <- function() list(list(id = "ps3", title = "PS3", gradebookKey = "ps3", dueAt = "2026-12-18T23:59:00Z",
+                                                          solutionsAt = "", gradingDueAt = "2026-12-21T23:59:00Z"))
+hub$assignment_review_gradebook_export <- function() { calls <<- calls + 1L; list(rows = list(
+  list(externalId = "ana@test.edu", studentName = "x", assignmentId = "ps2", status = "submitted", submittedAt = "2026-12-01", scanVerifiedAt = "2026-12-01"),
+  list(externalId = "ana@test.edu", studentName = "x", assignmentId = "ps3", status = "draft", submittedAt = "", scanVerifiedAt = "2026-12-02"),
+  list(externalId = "ben@test.edu", studentName = "y", assignmentId = "ps3", status = "submitted", submittedAt = "2026-12-02", scanVerifiedAt = "2026-12-02"))) }
+app <- lite_new_app(hub)   # a fresh service, so the minute-long portal memory starts empty
+live <- get("/api/assignments", "ana@test.edu"); ben <- get("/api/assignments", "ben@test.edu")
+problem_sets <- hub$db_query("SELECT name, original_deadline, solutions_posted_at, COALESCE(cloudflare_assignment_id,'') AS cloudflare_assignment_id FROM problem_sets WHERE active=1 ORDER BY original_deadline;")
+expected <- hub$account_pending_problem_sets(problem_sets, data.frame(assignment_name = "PS1"),
+  hub$account_worker_progress(hub$assignment_review_gradebook_export(), "ana@test.edu", "ana@test.edu"),
+  hub$account_worker_schedules(hub$assignment_review_assignments()), TRUE)
+stopifnot(identical(names_of(live$json$pending), expected$name), identical(names_of(live$json$pending), "PS3"),
+          identical(live$json$pending[[1]]$stage, "Finish self-grading"), identical(live$json$pending[[1]]$due, "2026-12-21T23:59:00Z"),
+          grepl("current", live$json$note), !grepl("ben@test", live$body, fixed = TRUE),
+          identical(names_of(ben$json$pending), "PS2"), identical(ben$json$pending[[1]]$stage, "Submit problem set"))
+# The portal was asked once for both students (the third call is this test's own).
+stopifnot(calls == 2L)
+# A portal failure falls back to the gradebook and says so.
+hub$assignment_review_gradebook_export <- function() stop("down")
+app <- lite_new_app(hub)
+down <- get("/api/assignments", "ana@test.edu")$json
+stopifnot(identical(names_of(down$pending), c("PS2", "PS3")), grepl("Could not reach", down$note))
+stopifnot(identical(before, contents()))
+
 # The page offers each view and never polls the read-only ones.
 html <- get("/")$body
 stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account", html, fixed = TRUE),
           grepl('data-view="prices"', html, fixed = TRUE), grepl("api/prices", html, fixed = TRUE),
+          grepl('data-view="assignments"', html, fixed = TRUE), grepl("api/assignments", html, fixed = TRUE),
           lengths(regmatches(html, gregexpr("setInterval", html, fixed = TRUE))) == 1L)
 
 cat("student lite pages: PASS\n")

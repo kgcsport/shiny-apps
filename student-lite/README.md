@@ -85,9 +85,16 @@ opened or reloaded, never on a timer, and writes nothing.
 - **Grades and account** (`GET /api/account`): course grade breakdown, released
   assessment grades, the student's jobs, token history. A grade that must be
   revealed shows only its name until the student reveals it in the main app.
+- **Assignments** (`GET /api/assignments`): problem sets still to hand in, by
+  the hub's `account_pending_problem_sets`. The assignment portal is asked at
+  most once a minute for the whole class; without it the page falls back to
+  the gradebook and says so.
 - **Prices** (`GET /api/prices`): what each spending option costs and whether
   its price is cumulative, from the hub's `spend_price_data`, which the Spend
   tab draws too. Buying stays in the main app.
+
+Measured locally on test data (2026-12-03): 4 to 33 ms per request; memory
+settles at about 174 MB and stays flat over 4,000 requests.
 
 ## What it does not do
 

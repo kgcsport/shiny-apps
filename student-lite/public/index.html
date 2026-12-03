@@ -60,7 +60,7 @@
   details { margin-top: .9rem; }
   summary { color: var(--muted); font-size: .9rem; cursor: pointer; padding: .3rem 0; }
   details .card { margin-top: .5rem; }
-  nav.views { display: flex; gap: .4rem; margin: .8rem 0 .2rem; overflow-x: auto; }
+  nav.views { display: flex; flex-wrap: wrap; gap: .4rem; margin: .8rem 0 .2rem; }
   nav.views button { background: var(--card); color: var(--ink); border: 1px solid var(--line); padding: .45rem .8rem;
                      font-weight: 500; white-space: nowrap; }
   nav.views button[aria-current=page] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 650; }
@@ -110,7 +110,8 @@
 
     <nav class="views" id="views" aria-label="Pages">
       <button type="button" data-view="today" aria-current="page">Today</button>
-      <button type="button" data-view="account">Grades and account</button>
+      <button type="button" data-view="account">Grades</button>
+      <button type="button" data-view="assignments">Assignments</button>
       <button type="button" data-view="prices">Prices</button>
     </nav>
 
@@ -143,6 +144,11 @@
     <div class="status" id="status" role="status"></div>
     <p class="sub" id="bid-help" hidden>Enter the fewest points you would accept to do each job. Leave a job blank to place no bid on it.</p>
     <form id="bids-form" class="card" hidden></form>
+    </div>
+
+    <div id="view-assignments" hidden>
+      <p class="sub">Problem sets you still need to hand in. <button class="quiet" type="button" data-reload="assignments">Reload</button></p>
+      <div id="assignments-body"></div>
     </div>
 
     <div id="view-prices" hidden>
@@ -309,6 +315,27 @@
       return { cells: [row.date, [row.type, row.note].filter(Boolean).join(': '), (row.amount >= 0 ? '+' : '') + points(row.amount)] }; }));
   }
 
+  // A deadline in the reader's own time zone; a bare date stays a date.
+  function when(raw) {
+    if (!raw) return 'not posted';
+    var hasTime = /[T ]\d/.test(raw), d = new Date(hasTime ? raw.replace(' ', 'T') : raw + 'T12:00:00');
+    if (isNaN(d)) return raw;
+    return hasTime ? d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+                   : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+  function renderAssignments(data, box) {
+    add(box, 'h2', {}, 'Needs your attention');
+    if (!data.pending.length) add(add(box, 'div', { 'class': 'card' }), 'p', {}, 'You are caught up on posted problem sets.');
+    data.pending.forEach(function (ps) {
+      var card = add(box, 'div', { 'class': 'card' });
+      add(card, 'p', {}, ps.name).style.fontWeight = '650';
+      add(card, 'p', {}, ps.stage + ' · ' + (ps.due ? ps.due_label + ' ' + when(ps.due)
+        : ps.stage === 'Finish self-grading' ? 'PDF received; finish self-grading in the assignment portal' : 'due date not posted'));
+      add(card, 'p', { 'class': 'sub' }, ps.solutions ? 'Solutions open ' + when(ps.solutions) : ps.help);
+    });
+    add(box, 'p', { 'class': 'sub' }, data.note + (data.checked ? ' Checked ' + when(data.checked) + '.' : ''));
+  }
+
   function renderPrices(data, box) {
     function lines(parent, text, cls) { [].concat(text || []).forEach(function (t) { add(parent, 'p', cls ? { 'class': cls } : {}, t); }); }
     function how(parent, pair) { var p = add(parent, 'p'); add(p, 'strong', {}, pair[0]); p.appendChild(document.createTextNode(' ' + pair[1])); }
@@ -341,7 +368,7 @@
     if (!any) add(box, 'p', { 'class': 'sub' }, 'Your class has no spending options switched on.');
   }
 
-  var pages = { account: { path: 'api/account', render: renderAccount }, prices: { path: 'api/prices', render: renderPrices } }, loaded = {};
+  var pages = { account: { path: 'api/account', render: renderAccount }, assignments: { path: 'api/assignments', render: renderAssignments }, prices: { path: 'api/prices', render: renderPrices } }, loaded = {};
   function load(name) {
     var box = $(name + '-body');
     if (!loaded[name]) box.textContent = 'Loading…';

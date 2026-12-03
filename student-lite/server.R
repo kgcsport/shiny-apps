@@ -259,6 +259,47 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
                     history = rows_of(ledger, function(row) list(date = substr(as.character(row$created_at), 1, 10), type = row$source_type %||% "",
                                                                   note = row$note %||% "", amount = number(row$amount)))))
   }
+  # ── Assignments: problem sets still to hand in, read-only ──────────────────
+  # The hub's own rule (account_pending_problem_sets), as on the Account tab.
+  # The assignment portal is asked at most once a minute for the whole class,
+  # not once per student, and each student is sent only their own rows.
+  portal <- new.env()
+  portal_status <- function(now = Sys.time()) {
+    if (!is.null(portal$at) && as.numeric(difftime(now, portal$at, units = "secs")) < 60) return(portal$value)
+    portal$value <- if (!isTRUE(hub$assignment_review_configured()))
+      list(ok = FALSE, note = "Live assignment status is unavailable; showing what the gradebook knows.")
+    else tryCatch(
+      list(ok = TRUE, export = hub$assignment_review_gradebook_export(),
+           schedules = hub$account_worker_schedules(hub$assignment_review_assignments()), note = "Assignment portal status is current."),
+      error = function(e) list(ok = FALSE, note = "Could not reach the assignment portal; showing what the gradebook knows."))
+    portal$at <- now
+    portal$value
+  }
+  assignments <- function(user) {
+    uid <- user$user_id
+    problem_sets <- q("SELECT ps.name, ps.original_deadline, ps.solutions_posted_at,
+                              COALESCE(ps.cloudflare_assignment_id,'') AS cloudflare_assignment_id
+                       FROM problem_sets ps WHERE COALESCE(ps.active,1)=1
+                       ORDER BY CASE WHEN ps.original_deadline IS NULL OR ps.original_deadline='' THEN 1 ELSE 0 END, ps.original_deadline ASC;")
+    graded <- q(paste0("SELECT assignment_name FROM student_grades WHERE LOWER(user_id)=LOWER(?) AND grade_pct IS NOT NULL AND ",
+                       hub$row_course_sql("student_grades"), "=?;"), list(uid, hub$gradebook_course(uid)))
+    status <- portal_status()
+    pending <- hub$account_pending_problem_sets(
+      problem_sets, graded,
+      if (isTRUE(status$ok)) hub$account_worker_progress(status$export, uid, user$display_name) else data.frame(),
+      if (isTRUE(status$ok)) status$schedules else data.frame(), isTRUE(status$ok))
+    list(note = status$note, checked = format(portal$at, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+         pending = rows_of(pending, function(ps) {
+           self_grading <- identical(as.character(ps$stage), "self_grading")
+           list(name = ps$name, stage = if (self_grading) "Finish self-grading" else "Submit problem set",
+                due = if (self_grading) ps$grading_due_at else ps$due_at,
+                due_label = if (self_grading) "Self-grading due" else "Problem set due",
+                solutions = if (!self_grading) ps$solutions_at else "",
+                help = if (self_grading) "Your uploaded PDF is recorded. This reminder disappears after final self-grading submission."
+                       else "Upload the completed problem set in the assignment portal.")
+         }))
+  }
+
   # ── Prices: what each spending option costs, read-only ─────────────────────
   # The hub's own price lists (spend_price_data), which the Spend tab draws
   # from too. Buying stays in the main app.
@@ -626,6 +667,8 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     }
     if (method == "GET" && path == "/api/account")
       return(lite_json(hub$with_setting_context(setting_context(user), account(user)), headers = list("Cache-Control" = "no-store")))
+    if (method == "GET" && path == "/api/assignments")
+      return(lite_json(hub$with_setting_context(setting_context(user), assignments(user))))
     if (method == "GET" && path == "/api/prices")
       return(lite_json(hub$with_setting_context(setting_context(user), prices(user))))
     if (method == "POST" && path == "/api/bids") {
