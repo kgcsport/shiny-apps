@@ -634,6 +634,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Work Log
 
+- **2026-12-03** (Claude Code) — Added `scripts/reclaim.sh release [tag]`: `promote`, then `lite`, stopping before `lite` if the promote fails (Kyle: one option that promotes and sets lite). No app change. Checked with a stand-in `docker`: the commands run in order, and a failed pull restores `.env` and leaves the fast pages alone. Not run on Reclaim.
+
 - **2026-12-02** (Claude Code) — Added the "cumulative or not" line to each Spend page price list. Wording only. All 54 suites pass. Not seen in a browser.
 
 - **2026-12-02** (Claude Code) — Added the "Prices" section to the student Spend page (`spend_price_schedules` in `apps/class-job-market/app.R`) and `tests/critical-spend-price-schedules.R`. Display only. All 54 suites pass. Not seen in a browser.

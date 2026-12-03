@@ -33,6 +33,9 @@ Commands:
   promote   Pin production to an immutable Shiny image tag. With no tag, or
             "latest", pulls the repo and pins the image built from its newest
             commit that changed the app.
+  release   promote, then lite: one command for a normal release. Takes the
+            same optional tag as promote. If promote fails, the fast pages are
+            left as they were.
   lite      Start/update the fast pages (/student-lite/) and reload nginx
   lite-down Stop the fast pages
 
@@ -76,6 +79,13 @@ case "$command" in
     ;;
   logs)
     "${COMPOSE[@]}" logs --tail=150 shiny nginx
+    ;;
+  release)
+    # The fast pages run the pinned Shiny image, so they must be recreated
+    # after every promote or they keep serving the previous one.
+    "$0" promote "${2:-}"
+    "$0" lite
+    echo "Released: production and the fast pages are on the same image."
     ;;
   lite)
     LITE=(docker compose -f docker-compose.yml -f docker-compose.student-lite.prod.yml)

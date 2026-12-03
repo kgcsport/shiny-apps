@@ -177,6 +177,8 @@ undo, commit. Kyle has it running in production and said it works.
 ### Operations
 
 - `scripts/staging.sh up <image>`: staging on port 8081 with its own database.
+- `scripts/reclaim.sh release`: the normal release. Runs `promote`, then `lite`,
+  so production and the fast pages end on the same image.
 - `scripts/reclaim.sh promote`: pins production to the newest built image.
   This is production, not staging.
 - `scripts/reclaim.sh lite`: starts or updates the fast pages. The checkout and
