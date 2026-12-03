@@ -75,7 +75,11 @@
   .big { font-size: 1.7rem; font-weight: 650; font-variant-numeric: tabular-nums; }
   .card + .card { margin-top: .6rem; }
   .payrow { display: grid; grid-template-columns: 1fr auto; gap: .6rem; }
-  form.pay { margin-top: .6rem; padding-top: .2rem; border-top: 1px solid var(--line); }
+  form.pay { margin-top: .2rem; }
+  .revealed-head { font-weight: 650; margin-top: .9rem !important; padding-top: .7rem; border-top: 1px solid var(--line); }
+  .card > .revealed-head:first-child { margin-top: 0 !important; padding-top: 0; border-top: 0; }
+  .wide { overflow-x: auto; }
+  img.exhibit { max-width: 100%; height: auto; background: #fff; border-radius: 6px; }
   .card p { margin: .3rem 0; }
   [hidden] { display: none !important; }
 </style>
@@ -114,6 +118,7 @@
       <button type="button" data-view="today" aria-current="page">Today</button>
       <button type="button" data-view="account">Grades</button>
       <button type="button" data-view="assignments">Assignments</button>
+      <button type="button" data-view="questions">Exam questions</button>
       <button type="button" data-view="prices">Prices</button>
     </nav>
 
@@ -153,8 +158,13 @@
       <div id="assignments-body"></div>
     </div>
 
+    <div id="view-questions" hidden>
+      <p class="sub">Candidate exam questions the class has paid to reveal, and the fund for the next one. <button class="quiet" type="button" data-reload="questions">Reload</button></p>
+      <div id="questions-body"></div>
+    </div>
+
     <div id="view-prices" hidden>
-      <p class="sub">What each way of spending tokens costs. You can pay into the question fund here; for everything else, use the <a href="/class-job-market/">main app</a>. <button class="quiet" type="button" data-reload="prices">Reload</button></p>
+      <p class="sub">What each way of spending tokens costs. Pass Insurance can be bought here and the question fund is under Exam questions; extensions and reweights are in the <a href="/class-job-market/">main app</a>. <button class="quiet" type="button" data-reload="prices">Reload</button></p>
       <div id="prices-body"></div>
     </div>
 
@@ -298,12 +308,8 @@
       add(c, 'p', {}, a.name).style.fontWeight = '650';
       if (!a.revealed) {
         add(c, 'p', { 'class': 'sub' }, 'Not revealed yet. Once revealed it stays revealed and counts in your course grade above.');
-        var ask = add(c, 'button', { type: 'button' }, 'Reveal this grade'), sure = add(c, 'p', { hidden: '' });
-        add(sure, 'span', {}, 'Show your grade for ' + a.name + '? ');
-        var yes = add(sure, 'button', { type: 'button' }, 'Yes, show it'), no = add(sure, 'button', { type: 'button', 'class': 'quiet' }, 'Not now');
-        ask.addEventListener('click', function () { ask.hidden = true; sure.hidden = false; });
-        no.addEventListener('click', function () { ask.hidden = false; sure.hidden = true; });
-        yes.addEventListener('click', function () { yes.disabled = true; act('api/reveal', { import_id: a.id }, 'account'); });
+        confirmButton(c, 'Reveal this grade', 'Show your grade for ' + a.name + '? ', 'Yes, show it',
+                      function () { return act('api/reveal', { import_id: a.id }, 'account'); });
         return;
       }
       add(c, 'p', {}, a.final === null ? 'Grade not available.' : 'Final grade: ' + points(a.final));
@@ -319,6 +325,21 @@
     if (!data.jobs.length) add(card, 'p', { 'class': 'sub' }, 'No assigned jobs yet.');
     else table(card, [{ text: 'Job' }, { text: 'Status' }, { text: 'Tokens', n: 1 }], data.jobs.map(function (job) {
       return { cells: [job.job + (job.when ? ' (' + job.when + ')' : ''), job.status, job.tokens || '—'] }; }));
+
+    card = section(box, 'Your name');
+    var nameForm = add(card, 'form', {});
+    add(nameForm, 'label', { 'for': 'display-name' }, 'The name your instructor and classmates see');
+    var nameRow = add(nameForm, 'div', { 'class': 'payrow' });
+    var nameInput = add(nameRow, 'input', { id: 'display-name', maxlength: '120', required: '', autocomplete: 'name' });
+    nameInput.value = $('who').textContent;
+    var nameSave = add(nameRow, 'button', { type: 'submit' }, 'Save'), nameNote = add(nameForm, 'p', { 'class': 'sub', role: 'status' });
+    nameForm.addEventListener('submit', function (event) {
+      event.preventDefault(); nameSave.disabled = true;
+      api('POST', 'api/name', { name: nameInput.value }).then(function (res) { return res.json(); }).then(function (out) {
+        nameNote.textContent = out.message || out.error || '';
+        if (out.ok) { $('who').textContent = out.name; etag = null; }
+      }).catch(function () { nameNote.textContent = 'Could not reach the server. Nothing was changed.'; }).then(function () { nameSave.disabled = false; });
+    });
 
     card = section(box, 'Token history');
     add(card, 'p', { 'class': 'sub' }, 'Earned ' + points(data.tokens.earned) + ' · on hand ' + points(data.tokens.on_hand));
@@ -350,10 +371,19 @@
 
   // A change made from one of these pages: send it, then redraw the page from
   // the state the server sends back, with its message on top.
+  // A button that asks once more before doing something that cannot be undone.
+  function confirmButton(parent, label, question, yesLabel, run) {
+    var ask = add(parent, 'button', { type: 'button' }, label), sure = add(parent, 'p', { hidden: '' });
+    add(sure, 'span', {}, question);
+    var yes = add(sure, 'button', { type: 'button' }, yesLabel), no = add(sure, 'button', { type: 'button', 'class': 'quiet' }, 'Not now');
+    ask.addEventListener('click', function () { ask.hidden = true; sure.hidden = false; });
+    no.addEventListener('click', function () { ask.hidden = false; sure.hidden = true; });
+    yes.addEventListener('click', function () { yes.disabled = true; run(); });
+  }
   function act(path, body, name) {
     var box = $(name + '-body');
     return api('POST', path, body).then(function (res) { return res.json(); }).then(function (out) {
-      var data = out[name === 'account' ? 'account' : 'prices'];
+      var data = out[name];
       if (data) { box.textContent = ''; pages[name].render(data, box); }
       var note = el('p', { 'class': 'status ' + (out.ok ? 'open' : 'closed'), role: 'status' }, out.message || out.error || '');
       box.insertBefore(note, box.firstChild); note.scrollIntoView({ block: 'nearest' });
@@ -363,35 +393,66 @@
     });
   }
 
+  function renderQuestions(data, box) {
+    liveFund = data.funds.some(function (fund) { return !!fund.collecting; });
+    if (!data.funds.length) { add(box, 'p', { 'class': 'sub' }, 'No candidate questions are loaded yet.'); return; }
+    add(box, 'p', {}, 'You have ' + points(data.on_hand) + (data.on_hand === 1 ? ' token' : ' tokens') + ' on hand.');
+    data.funds.forEach(function (fund, i) {
+      var card = section(box, (data.many ? fund.label + ': ' : '') + fund.revealed_n + ' of ' + fund.total + ' revealed');
+      var c = fund.collecting;
+      if (c) {
+        add(card, 'p', {}, 'Question ' + c.question + ' · pool ' + c.pool + ' · ' + c.chance);
+        var form = add(card, 'form', { 'class': 'pay' }), id = 'pay-' + i;
+        add(form, 'label', { 'for': id }, points(c.paid) + ' of ' + points(c.price) + ' paid by the class, ' + points(c.remaining) + ' to go. Tokens to contribute:');
+        var row = add(form, 'div', { 'class': 'payrow' });
+        var input = add(row, 'input', { id: id, type: 'number', min: '0.01', step: '0.01', inputmode: 'decimal', required: '',
+                                        max: String(Math.min(c.remaining, data.on_hand)) });
+        var button = add(row, 'button', { type: 'submit' }, 'Contribute');
+        if (!(data.on_hand > 0)) { input.disabled = true; button.disabled = true; }
+        form.addEventListener('submit', function (event) {
+          event.preventDefault(); button.disabled = true;
+          act('api/contribute', { exam: fund.key, amount: Number(input.value) }, 'questions');
+        });
+        add(card, 'p', { 'class': 'sub' }, 'A contribution is charged at once and is not refunded. You are never charged more than the question still needs or than you have.');
+      } else if (fund.revealed_n >= fund.total) add(card, 'p', {}, 'All ' + fund.total + ' candidate questions are revealed.');
+      else if (!data.offered) add(card, 'p', { 'class': 'sub' }, 'The question fund is not open for contributions right now.');
+      if (fund.revealed.length) add(card, 'p', { 'class': 'revealed-head' }, 'Revealed questions');
+      fund.revealed.forEach(function (question, n) {
+        var q = add(card, 'div', { 'class': 'myjob' });
+        add(q, 'div', { 'class': 'sub' }, 'Question ' + (n + 1) + ' · ' + question.topic + ' · pool ' + question.pool + ' · ' + question.chance);
+        add(q, 'div', { 'class': 'myjob-how' }, question.text);
+        var x = question.exhibit;
+        if (x && x.type === 'table') {
+          if (x.caption) add(q, 'p', { 'class': 'sub' }, x.caption);
+          var wrap = add(q, 'div', { 'class': 'wide' });
+          table(wrap, x.columns.map(function (text) { return { text: text }; }), x.rows.map(function (cells) { return { cells: cells }; }));
+          if (x.notes) add(q, 'p', { 'class': 'sub' }, x.notes);
+        } else if (x && x.type === 'image') {
+          if (x.caption) add(q, 'p', { 'class': 'sub' }, x.caption);
+          add(q, 'img', { src: x.src, alt: x.alt, 'class': 'exhibit' });
+        }
+      });
+    });
+  }
+
   function renderPrices(data, box) {
     function lines(parent, text, cls) { [].concat(text || []).forEach(function (t) { add(parent, 'p', cls ? { 'class': cls } : {}, t); }); }
     function how(parent, pair) { var p = add(parent, 'p'); add(p, 'strong', {}, pair[0]); p.appendChild(document.createTextNode(' ' + pair[1])); }
     function rows(list, keys) { return list.map(function (row) { return { cells: keys.map(function (k) { return row[k]; }) }; }); }
     if (!data.spending) { add(box, 'p', { 'class': 'sub' }, 'Spending is not active for your class.'); return; }
     add(box, 'p', {}, 'You have ' + points(data.on_hand) + (data.on_hand === 1 ? ' token' : ' tokens') + ' on hand.');
-    liveFund = (data.collecting || []).length > 0;
+
     add(box, 'p', { 'class': 'sub' }, 'Some prices build up over the semester and some start fresh with each purchase. Each option below says which.');
     var card, any = false;
-    // Paying into the question fund comes first: it is the one thing to do here.
-    if ((data.collecting || []).length) {
-      var pay = section(box, 'Pay into the question fund');
-      (data.collecting || []).forEach(function (fund, i) {
-        var form = add(pay, 'form', { 'class': 'pay' }), id = 'pay-' + i;
-        add(form, 'label', { 'for': id }, (data.collecting.length > 1 ? fund.label + ', question ' : 'Question ') + fund.question + ': ' +
-          points(fund.paid) + ' of ' + points(fund.price) + ' paid, ' + points(fund.remaining) + ' to go. Tokens to contribute:');
-        var row = add(form, 'div', { 'class': 'payrow' });
-        var input = add(row, 'input', { id: id, type: 'number', min: '0.01', step: '0.01', inputmode: 'decimal', required: '',
-                                        max: String(Math.min(fund.remaining, data.on_hand)) });
-        var button = add(row, 'button', { type: 'submit' }, 'Contribute');
-        if (!(data.on_hand > 0)) { input.disabled = true; button.disabled = true; }
-        form.addEventListener('submit', function (event) {
-          event.preventDefault(); button.disabled = true;
-          act('api/contribute', { exam: fund.key, amount: Number(input.value) }, 'prices');
-        });
-      });
-      add(pay, 'p', { 'class': 'sub' }, 'A contribution is charged at once and is not refunded. You are never charged more than the question still needs or than you have.');
+    if (data.insurance) {
+      any = true; card = section(box, data.insurance.title); lines(card, data.insurance.lines); how(card, data.insurance.how);
+      var pass = data.pass;
+      if (pass && pass.bought) add(card, 'p', {}, 'You already bought a pass for the class on ' + when(pass.class_date) + '.');
+      else if (pass && pass.open && data.on_hand < pass.premium) add(card, 'p', { 'class': 'sub' }, 'You need ' + points(pass.premium) + ' tokens; you have ' + points(data.on_hand) + '.');
+      else if (pass && pass.open) confirmButton(card, 'Buy a pass for ' + when(pass.class_date),
+        'Pay ' + points(pass.premium) + (pass.premium === 1 ? ' token' : ' tokens') + ' now? The premium is not refunded. ', 'Yes, buy it',
+        function () { return act('api/insurance', { product_id: pass.id }, 'prices'); });
     }
-    if (data.insurance) { any = true; card = section(box, data.insurance.title); lines(card, data.insurance.lines); how(card, data.insurance.how); }
     if (data.extension) {
       any = true; card = section(box, data.extension.title); lines(card, data.extension.intro);
       table(card, [{ text: 'Length' }, { text: 'Tokens', n: 1 }], rows(data.extension.rows, ['length', 'tokens']));
@@ -415,7 +476,8 @@
     if (!any) add(box, 'p', { 'class': 'sub' }, 'Your class has no spending options switched on.');
   }
 
-  var pages = { account: { path: 'api/account', render: renderAccount }, assignments: { path: 'api/assignments', render: renderAssignments }, prices: { path: 'api/prices', render: renderPrices } }, loaded = {};
+  var pages = { account: { path: 'api/account', render: renderAccount }, assignments: { path: 'api/assignments', render: renderAssignments }, prices: { path: 'api/prices', render: renderPrices },
+                questions: { path: 'api/questions', render: renderQuestions } }, loaded = {};
   function load(name) {
     var box = $(name + '-body');
     if (!loaded[name]) box.textContent = 'Loading…';
@@ -473,9 +535,9 @@
     // anyway, for what changes with the clock (a bidding window closing).
     // The other pages are not asked for on a timer.
     timer = setInterval(function () {
-      // Prices is live too while a question is being funded, so classmates'
+      // Exam questions is live too while a question is being funded, so classmates'
       // payments show as they happen; never over a number being typed.
-      var fund = active === 'prices' && liveFund;
+      var fund = active === 'questions' && liveFund;
       if (document.hidden || $('app').hidden || (active !== 'today' && !fund) || asking) return;
       if (!fund && Date.now() - lastFull > 30000) { refresh(); return; }
       asking = true;
@@ -484,8 +546,8 @@
         var first = stamp === null; stamp = body.v;
         if (first) return;
         if (!fund) return refresh();
-        var typing = Array.prototype.some.call($('prices-body').querySelectorAll('input'), function (input) { return input.value !== ''; });
-        if (!typing && active === 'prices') return load('prices');
+        var typing = Array.prototype.some.call($('questions-body').querySelectorAll('input'), function (input) { return input.value !== ''; });
+        if (!typing && active === 'questions') return load('questions');
       }).catch(function () {}).then(function () { asking = false; });
     }, 1000);
   }

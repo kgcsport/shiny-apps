@@ -30,7 +30,8 @@ required_contract <- c(
   "suggested_next_premium",
   "pass_insurance_enabled_for_scope",
   "spend_option_enabled <- function(option)",
-  "if (!spend_option_enabled(\"insurance\"))",
+  # The insurance checkout's own switch check lives in insurance_checkout().
+  "if (!isTRUE(spend_options_for(scope_key, setting)[[\"insurance\"]]))",
   "if (!spend_option_enabled(\"extension\"))",
   "if (!spend_option_enabled(\"reweight\"))",
   "if (!spend_option_enabled(\"flex_question\"))"

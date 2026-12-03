@@ -102,15 +102,21 @@ seconds anyway for what changes with the clock.
 Measured locally on test data (2026-12-03): 4 to 33 ms per request; memory
 settles at about 174 MB and stays flat over 4,000 requests.
 
-Two things can be done from these pages, each through the hub's own rule:
-reveal a grade that is waiting (`POST /api/reveal`), and pay into the
-Candidate Question Fund (`POST /api/contribute`, the hub's `fund_contribute`).
-Prices updates within a second while a question is being funded.
+- **Exam questions** (`GET /api/questions`): each exam's fund and the questions
+  the class has revealed, with their tables or graphs. A question's text is
+  sent only once revealed; answers and rubrics are never sent.
+
+Things a student can do from these pages, each through the hub's own rule:
+reveal a grade that is waiting (`POST /api/reveal`), pay into the Candidate
+Question Fund (`POST /api/contribute`, the hub's `fund_contribute`), buy Pass
+Insurance (`POST /api/insurance`, `insurance_checkout`), and change their
+display name (`POST /api/name`, `set_display_name`). Exam questions updates
+within a second while a question is being funded.
 
 ## What it does not do
 
-- For students: insurance, extensions, reweights, reading revealed questions,
-  changing the display name, and games stay in the Shiny app.
+- For students: extensions, grade reweights, the policy brief, and games stay
+  in the Shiny app.
 - Students enrolled in more than one course see their primary course only.
 
 ## To put it in front of a class

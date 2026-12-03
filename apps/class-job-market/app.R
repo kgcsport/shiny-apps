@@ -4460,6 +4460,77 @@ fund_contribute <- function(uid, name, scope, exam_key = NULL, requested_raw = 0
        "message", changed = TRUE)
 }
 
+# The name an instructor and classmates see for a student.
+set_display_name <- function(uid, name) {
+  name <- trimws(as.character(name %||% ""))[1]
+  if (is.na(name) || !nzchar(name)) return(list(ok = FALSE, message = "Name cannot be blank."))
+  db_exec("UPDATE users SET display_name=? WHERE user_id=?;", list(name, uid))
+  list(ok = TRUE, name = name, message = "Display name updated.")
+}
+
+# ── Pass Insurance: buying a pass ────────────────────────────────────────────
+# Outside the Shiny server so the Spend tab and the fast page run the same
+# checkout. insurance_checkout() returns list(message, type) and shows nothing.
+insurance_purchase_record <- function(connection, scope_key, product_id, uid, dname) {
+  product <- insurance_offer_for(scope_key, function(sql, params) {
+    DBI::dbGetQuery(connection, sql, params = params)
+  })
+  if (!nrow(product) || is.na(product$id[1]) || product$id[1] != product_id)
+    return(list(message = "You can only buy a pass for the next class.", type = "warning"))
+  if (!(nrow(product) > 0L && identical(as.character(product$status[1]), "open")))
+    return(list(message = "Insurance purchases are closed for this class date.", type = "warning"))
+  premium <- as.numeric(product$premium[1])
+  if (!is.finite(premium) || premium < 0)
+    return(list(message = "The insurance premium is not configured correctly.", type = "error"))
+  existing <- DBI::dbGetQuery(connection,
+    "SELECT id FROM insurance_purchases WHERE product_id=? AND LOWER(user_id)=LOWER(?) LIMIT 1;",
+    params = list(product_id, uid))
+  if (nrow(existing))
+    return(list(message = "You already purchased this policy.", type = "warning"))
+  balance <- DBI::dbGetQuery(connection, paste0(
+    "SELECT COALESCE(SUM(amount),0) AS balance FROM token_ledger WHERE user_id=? AND ", row_course_sql("token_ledger"), "=?;"),
+    params = list(uid, gradebook_course(uid)))$balance[1]
+  if (balance < premium)
+    return(list(message = sprintf("Not enough tokens (need %s, have %s).",
+                                  fmt_token_amount(premium), fmt_token_amount(balance)), type = "error"))
+
+  inserted <- DBI::dbExecute(connection,
+    "INSERT INTO insurance_purchases(product_id,user_id,premium) VALUES(?,?,?);",
+    params = list(product_id, uid, premium))
+  if (inserted != 1L) stop("Could not save the policy.")
+  if (premium > 0) {
+    purchase_id <- DBI::dbGetQuery(connection, "SELECT last_insert_rowid() AS id;")$id[1]
+    debited <- DBI::dbExecute(connection,
+      "INSERT INTO token_ledger(user_id,display_name,source_type,source_id,amount,earning,note,course)
+       VALUES(?,?,'insurance_premium',?,?,0,?,?);",
+      params = list(uid, dname, purchase_id, -premium,
+                    sprintf("Pass-insurance premium for class date %s", product$round_id[1]), gradebook_course(uid)))
+    if (debited != 1L) stop("Could not record the premium debit.")
+    ledger_id <- DBI::dbGetQuery(connection, "SELECT last_insert_rowid() AS id;")$id[1]
+    linked <- DBI::dbExecute(connection, "UPDATE insurance_purchases SET ledger_id=? WHERE id=?;",
+                             params = list(ledger_id, purchase_id))
+    if (linked != 1L) stop("Could not link the premium debit to the policy.")
+  }
+  list(message = sprintf("Policy purchased for %s token%s.", fmt_token_amount(premium),
+                         if (premium == 1) "" else "s"), type = "message")
+}
+insurance_checkout <- function(uid, dname, scope_key, product_id, setting = class_setting) {
+  if (!identical(as.character(setting("spending_enabled", "1")), "1"))
+    return(list(message = "Spending options are not active for this class environment.", type = "warning"))
+  if (!isTRUE(spend_options_for(scope_key, setting)[["insurance"]]))
+    return(list(message = "Pass Insurance is not offered in this class.", type = "warning"))
+  product_id <- suppressWarnings(as.numeric(product_id %||% NA))
+  if (length(product_id) != 1L || !is.finite(product_id) || product_id <= 0)
+    return(list(message = "You can only buy a pass for the next class.", type = "warning"))
+  tryCatch({
+    connection <- get_con()
+    DBI::dbWithTransaction(connection, insurance_purchase_record(connection, scope_key, product_id, uid, dname))
+  }, error = function(e) {
+    message("Pass Insurance checkout failed: ", conditionMessage(e))
+    list(message = "Could not complete the insurance purchase. Please try again.", type = "error")
+  })
+}
+
 # ── Candidate Question Fund: reading its state ───────────────────────────────
 # Outside the Shiny server so the fast pages read the same state. `scope` is
 # the class being asked about: list(course, sections, scope_key). `setting`
@@ -9185,65 +9256,15 @@ server <- function(input, output, session) {
     showNotification(sprintf("Refunded %d tokens for %s.", as.integer(row$cost[1]), row$problem_set[1] %||% "the extension"), type="message", duration=8)
   }, ignoreNULL=TRUE)
 
-  record_insurance_purchase <- function(connection, product_id, uid, dname) {
-    product <- next_insurance_offer(function(sql, params) {
-      DBI::dbGetQuery(connection, sql, params = params)
-    })
-    if (!nrow(product) || is.na(product$id[1]) || product$id[1] != product_id)
-      return(list(message = "You can only buy a pass for the next class.", type = "warning"))
-    if (!insurance_purchase_is_open(product))
-      return(list(message = "Insurance purchases are closed for this class date.", type = "warning"))
-    premium <- as.numeric(product$premium[1])
-    if (!is.finite(premium) || premium < 0)
-      return(list(message = "The insurance premium is not configured correctly.", type = "error"))
-    existing <- DBI::dbGetQuery(connection,
-      "SELECT id FROM insurance_purchases WHERE product_id=? AND LOWER(user_id)=LOWER(?) LIMIT 1;",
-      params = list(product_id, uid))
-    if (nrow(existing))
-      return(list(message = "You already purchased this policy.", type = "warning"))
-    balance <- DBI::dbGetQuery(connection, paste0(
-      "SELECT COALESCE(SUM(amount),0) AS balance FROM token_ledger WHERE user_id=? AND ", row_course_sql("token_ledger"), "=?;"),
-      params = list(uid, gradebook_course(uid)))$balance[1]
-    if (balance < premium)
-      return(list(message = sprintf("Not enough tokens (need %s, have %s).",
-                                    fmt_token_amount(premium), fmt_token_amount(balance)), type = "error"))
-
-    inserted <- DBI::dbExecute(connection,
-      "INSERT INTO insurance_purchases(product_id,user_id,premium) VALUES(?,?,?);",
-      params = list(product_id, uid, premium))
-    if (inserted != 1L) stop("Could not save the policy.")
-    if (premium > 0) {
-      purchase_id <- DBI::dbGetQuery(connection, "SELECT last_insert_rowid() AS id;")$id[1]
-      debited <- DBI::dbExecute(connection,
-        "INSERT INTO token_ledger(user_id,display_name,source_type,source_id,amount,earning,note,course)
-         VALUES(?,?,'insurance_premium',?,?,0,?,?);",
-        params = list(uid, dname, purchase_id, -premium,
-                      sprintf("Pass-insurance premium for class date %s", product$round_id[1]), gradebook_course(uid)))
-      if (debited != 1L) stop("Could not record the premium debit.")
-      ledger_id <- DBI::dbGetQuery(connection, "SELECT last_insert_rowid() AS id;")$id[1]
-      linked <- DBI::dbExecute(connection, "UPDATE insurance_purchases SET ledger_id=? WHERE id=?;",
-                               params = list(ledger_id, purchase_id))
-      if (linked != 1L) stop("Could not link the premium debit to the policy.")
-    }
-    list(message = sprintf("Policy purchased for %s token%s.", fmt_token_amount(premium),
-                           if (premium == 1) "" else "s"), type = "message")
-  }
-
   observeEvent(input$submit_insurance_purchase, {
     req(rv$authed, rv$user_id)
     if (rv$is_demo) { showNotification("Demo mode.", type="warning"); return() }
-    if (!spending_enabled_for_scope()) { showNotification(spending_disabled_message, type="warning"); return() }
-    if (!spend_option_enabled("insurance")) { showNotification(spend_option_disabled_message("insurance"), type="warning"); return() }
     product_id <- input$submit_insurance_purchase
-    req(is.numeric(product_id), length(product_id) == 1L, is.finite(product_id), product_id > 0)
-    checkout <- tryCatch({
-      connection <- get_con()
-      DBI::dbWithTransaction(connection,
-        record_insurance_purchase(connection, product_id, rv$user_id, rv$name))
-    }, error = function(e) {
-      message("Pass Insurance checkout failed: ", conditionMessage(e))
-      list(message = "Could not complete the insurance purchase. Please try again.", type = "error")
-    })
+    # The rule is insurance_checkout(); this passes it the signed-in student
+    # and this session's class, and shows its answer.
+    if (spending_enabled_for_scope() && spend_option_enabled("insurance"))
+      req(is.numeric(product_id), length(product_id) == 1L, is.finite(product_id), product_id > 0)
+    checkout <- insurance_checkout(rv$user_id, rv$name, current_scope_key(), product_id, get_scoped_setting)
     if (identical(checkout$type, "message"))
       rv$insurance_ver <- rv$insurance_ver + 1L
     showNotification(checkout$message, type = checkout$type)
@@ -10043,13 +10064,9 @@ server <- function(input, output, session) {
     if (rv$is_demo) {
       showNotification("Demo mode — name not saved.", type = "warning"); return()
     }
-    nm <- trimws(input$profile_name %||% "")
-    if (!nzchar(nm)) {
-      showNotification("Name cannot be blank.", type = "error"); return()
-    }
-    db_exec("UPDATE users SET display_name=? WHERE user_id=?;", list(nm, rv$user_id))
-    rv$name <- nm
-    showNotification("Display name updated.", type = "message")
+    saved <- set_display_name(rv$user_id, input$profile_name)
+    if (saved$ok) rv$name <- saved$name
+    showNotification(saved$message, type = if (saved$ok) "message" else "error")
   })
 
   # ── Show/hide admin/demo tabs (hidden when impersonating) ────────────────────

@@ -335,13 +335,56 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     scope <- class_scope(user)
     if (!identical(as.character(hub$class_setting("spending_enabled", "1")), "1")) return(list(spending = FALSE))
     options <- hub$spend_options_for(scope$scope_key)
-    fund_state <- hub$fund_question_state(scope)
-    # The question each exam's fund is collecting for now.
-    collecting <- if (isTRUE(options[["flex_question"]])) lapply(Filter(function(fund) nrow(fund$next_question) > 0, fund_state$funds), function(fund)
-      list(key = fund$exam_key, label = fund$exam_label, question = fund$unlocked_n + 1L, price = number(fund$target),
-           paid = number(fund$funded), remaining = number(fund$remaining))) else list()
-    c(list(spending = TRUE, on_hand = number(hub$token_balance_in_course(user$user_id)), collecting = collecting),
-      hub$spend_price_data(user$user_id, options, fund_state, scope$scope_key))
+    # The pass on sale for the next class, and whether this student has it.
+    offer <- if (isTRUE(options[["insurance"]])) hub$insurance_offer_for(scope$scope_key) else data.frame()
+    pass <- if (nrow(offer) && !is.na(offer$id[1])) list(
+      id = as.integer(offer$id[1]), class_date = offer$class_date[1], premium = number(offer$premium[1]), benefit = number(offer$benefit[1]),
+      open = identical(as.character(offer$status[1]), "open"),
+      bought = nrow(q("SELECT 1 FROM insurance_purchases WHERE product_id=? AND LOWER(user_id)=LOWER(?) LIMIT 1;", list(offer$id[1], user$user_id))) > 0)
+    c(list(spending = TRUE, on_hand = number(hub$token_balance_in_course(user$user_id)), pass = pass),
+      hub$spend_price_data(user$user_id, options, hub$fund_question_state(scope), scope$scope_key))
+  }
+  buy_pass <- function(user, product_id) {
+    outcome <- hub$insurance_checkout(user$user_id, user$display_name, scope_key(user), product_id)
+    list(ok = identical(outcome$type, "message"), message = outcome$message)
+  }
+
+  # ── Exam questions: the fund and what it has revealed ──────────────────────
+  # Paying goes through the hub's fund_contribute(). A question's text and
+  # exhibit are sent only once the class has revealed it; answers and rubrics
+  # are never sent.
+  chance_text <- function(draw, pool) {
+    draw <- suppressWarnings(as.integer(draw)); pool <- suppressWarnings(as.integer(pool))
+    if (is.finite(draw) && is.finite(pool) && pool > 0) sprintf("%d of %d drawn (%.0f%% chance)", draw, pool, 100 * draw / pool) else "draw probability not specified"
+  }
+  text_or <- function(x, missing) { x <- as.character(x %||% ""); if (length(x) && !is.na(x[1]) && nzchar(trimws(x[1]))) x[1] else missing }
+  exhibit_of <- function(json) {
+    exhibit <- tryCatch(jsonlite::fromJSON(text_or(json, ""), simplifyVector = FALSE), error = function(e) NULL)
+    type <- text_or(exhibit$type, "")
+    if (identical(type, "table")) return(list(type = "table", caption = text_or(exhibit$caption, ""), notes = text_or(exhibit$notes, ""),
+      columns = as.list(as.character(unlist(exhibit$columns))), rows = lapply(exhibit$rows %||% list(), function(row) as.list(as.character(unlist(row))))))
+    src <- text_or(exhibit$data_uri, "")
+    # The same image types the main app accepts.
+    if (identical(type, "image") && grepl("^data:image/(svg\\+xml|png|jpeg|webp);base64,", src))
+      return(list(type = "image", caption = text_or(exhibit$caption, ""), alt = text_or(exhibit$alt, ""), src = src))
+    NULL
+  }
+  questions <- function(user) {
+    scope <- class_scope(user)
+    offered <- identical(as.character(hub$class_setting("spending_enabled", "1")), "1") && isTRUE(hub$spend_options_for(scope$scope_key)[["flex_question"]])
+    state <- hub$fund_question_state(scope)
+    list(offered = offered, on_hand = number(hub$token_balance_in_course(user$user_id)), many = length(state$funds) > 1L,
+         funds = lapply(state$funds, function(fund) {
+           open <- nrow(fund$next_question) > 0
+           list(key = fund$exam_key, label = fund$exam_label, total = as.integer(fund$total), revealed_n = as.integer(fund$unlocked_n),
+                collecting = if (open && offered) list(
+                  question = fund$unlocked_n + 1L, pool = text_or(fund$next_question$draw_group[1], "—"),
+                  chance = chance_text(fund$next_question$draw_count[1], fund$next_question$pool_size[1]),
+                  price = number(fund$target), paid = number(fund$funded), remaining = number(fund$remaining)),
+                revealed = rows_of(fund$unlocked, function(row) list(
+                  topic = text_or(row$topic, "Topic unspecified"), pool = text_or(row$draw_group, "—"),
+                  chance = chance_text(row$draw_count, row$pool_size), text = text_or(row$question_text, ""), exhibit = exhibit_of(row$exhibit_json))))
+         }))
   }
   contribute <- function(user, exam_key, amount) {
     outcome <- hub$fund_contribute(user$user_id, user$display_name, class_scope(user),
@@ -618,7 +661,7 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     status = 200L,
     headers = list("Content-Type" = "text/html; charset=utf-8", "Cache-Control" = "no-cache",
                    "X-Content-Type-Options" = "nosniff", "Referrer-Policy" = "same-origin",
-                   "Content-Security-Policy" = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'"),
+                   "Content-Security-Policy" = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'"),
     body = paste(readLines(path, warn = FALSE, encoding = "UTF-8"), collapse = "\n"))
   query_value <- function(req, name) {
     pairs <- strsplit(sub("^\\?", "", req$QUERY_STRING %||% ""), "&", fixed = TRUE)[[1]]
@@ -728,9 +771,21 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     if (method == "POST" && path == "/api/contribute") {
       body <- read_body(req)
       if (is.null(body)) return(lite_json(list(error = "Bad request"), 400L))
-      result <- hub$with_setting_context(setting_context(user), { done <- contribute(user, body$exam, body$amount); c(done, list(prices = prices(user))) })
+      result <- hub$with_setting_context(setting_context(user), { done <- contribute(user, body$exam, body$amount); c(done, list(questions = questions(user))) })
       return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
     }
+    if (method == "POST" && path == "/api/insurance") {
+      body <- read_body(req)
+      result <- hub$with_setting_context(setting_context(user), { done <- buy_pass(user, body$product_id); c(done, list(prices = prices(user))) })
+      return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
+    }
+    if (method == "POST" && path == "/api/name") {
+      body <- read_body(req)
+      saved <- hub$set_display_name(user$user_id, if (is.character(body$name) && length(body$name) == 1L) substr(body$name, 1L, 120L) else "")
+      return(lite_json(list(ok = isTRUE(saved$ok), message = saved$message, name = saved$name), if (isTRUE(saved$ok)) 200L else 409L))
+    }
+    if (method == "GET" && path == "/api/questions")
+      return(lite_json(hub$with_setting_context(setting_context(user), questions(user))))
     if (method == "POST" && path == "/api/bids") {
       body <- read_body(req)
       if (is.null(body) || !is.list(body$bids)) return(lite_json(list(error = "Bad request"), 400L))

@@ -235,8 +235,17 @@ stopifnot(revealed$status == 200L, isTRUE(revealed$json$ok), isTRUE(all.equal(re
 
 # Contribute: the hub's fund_contribute() decides. Ana has 3 tokens; the Final
 # fund's first question costs 6.
-fund <- function(json, label = "Final") Filter(function(f) identical(f$label, label), json$collecting)[[1]]
-start <- get("/api/prices", "ana@test.edu")$json
+# The first question carries a table and a private answer key.
+run("UPDATE flex_questions SET exhibit_json=?, model_answer='ANSWERKEY', rubric_json='{\"full_credit\":\"RUBRICTEXT\"}', topic='Taxes', draw_group='A', draw_count=3, pool_size=4 WHERE question_text='Secret F one';",
+    list('{"type":"table","caption":"Demand","columns":["P","Q"],"rows":[[1,9],[2,7]],"notes":"Units"}'))
+whole <- function(json, label = "Final") Filter(function(f) identical(f$label, label), json$funds)[[1]]
+fund <- function(json, label = "Final") { one <- whole(json, label); c(one$collecting, list(key = one$key)) }
+stopifnot(get("/api/questions")$status == 401L)
+opening <- get("/api/questions", "ana@test.edu"); start <- opening$json
+# Before anything is revealed, no question text, exhibit or answer leaves the server.
+stopifnot(isTRUE(start$offered), isTRUE(start$many), whole(start)$total == 2L, whole(start)$revealed_n == 0L, !length(whole(start)$revealed),
+          identical(fund(start)$chance, "3 of 4 drawn (75% chance)"), identical(fund(start)$pool, "A"),
+          !grepl("Secret|Demand|ANSWERKEY|RUBRICTEXT", opening$body))
 stopifnot(fund(start)$question == 1L, fund(start)$price == 6, fund(start)$paid == 0, identical(fund(start)$key, "final"),
           post("/api/contribute", list(exam = "final", amount = 2))$status == 401L,
           post("/api/contribute", list(exam = "final", amount = 2), "ana@test.edu", header = "")$status == 400L)
@@ -246,25 +255,38 @@ stopifnot(all(vapply(refused, function(res) res$status == 409L && identical(res$
 paid <- post("/api/contribute", list(exam = "final", amount = 2), "ana@test.edu")
 row <- hub$db_query("SELECT user_id, amount, earning, source_type, course FROM token_ledger ORDER BY id DESC LIMIT 1;")
 stopifnot(paid$status == 200L, identical(paid$json$message, "You contributed 2 tokens. 4 remain."),
-          paid$json$prices$on_hand == 1, fund(paid$json$prices)$paid == 2, fund(paid$json$prices)$remaining == 4,
+          paid$json$questions$on_hand == 1, fund(paid$json$questions)$paid == 2, fund(paid$json$questions)$remaining == 4,
           row$user_id == "ana@test.edu", row$amount == -2, row$earning == 0L, row$source_type == "flex_question_contribution", row$course == "econ 101",
           # Spending does not touch what counts toward participation.
           hub$gross_participation_tokens("ana@test.edu") == acct$tokens$earned)
 # She is never charged more than she has: asking for 5 with 1 on hand pays 1.
 capped <- post("/api/contribute", list(exam = "final", amount = 5), "ana@test.edu")
 broke <- post("/api/contribute", list(exam = "final", amount = 1), "ana@test.edu")
-stopifnot(identical(capped$json$message, "You contributed 1 tokens. 3 remain."), capped$json$prices$on_hand == 0,
+stopifnot(identical(capped$json$message, "You contributed 1 tokens. 3 remain."), capped$json$questions$on_hand == 0,
           broke$status == 409L, identical(broke$json$message, "Not enough spendable tokens."), hub$token_balance_in_course("ana@test.edu") == 0)
 # Nor more than the question needs: Ben offers 99, pays the 3 left, and the
 # question is revealed; the fund moves on to question 2 at its own price.
 ben_before <- hub$token_balance_in_course("ben@test.edu")
 last <- post("/api/contribute", list(exam = "final", amount = 99), "ben@test.edu")
 stopifnot(last$status == 200L, identical(last$json$message, "You contributed 3 tokens. Question #1 is now public!"),
-          hub$token_balance_in_course("ben@test.edu") == ben_before - 3, fund(last$json$prices)$question == 2L, fund(last$json$prices)$price == 8,
+          hub$token_balance_in_course("ben@test.edu") == ben_before - 3, fund(last$json$questions)$question == 2L, fund(last$json$questions)$price == 8,
           count("SELECT COALESCE(SUM(amount),0) FROM flex_question_contributions;") == 6,
           count("SELECT COUNT(*) FROM flex_question_scope_state WHERE unlocked_at IS NOT NULL;") == 1L,
           # The other exam's fund is untouched, and paying with no exam named goes to the first open fund.
-          fund(last$json$prices, "Midterm")$paid == 0)
+          fund(last$json$questions, "Midterm")$paid == 0)
+# Now revealed, the question's text and table reach every student in the pool;
+# the answer key and rubric still never do, nor the questions not yet revealed.
+seen <- get("/api/questions", "ana@test.edu"); shown <- whole(seen$json)$revealed
+stopifnot(length(shown) == 1L, identical(shown[[1]]$text, "Secret F one"), identical(shown[[1]]$topic, "Taxes"),
+          identical(shown[[1]]$chance, "3 of 4 drawn (75% chance)"), identical(shown[[1]]$exhibit$type, "table"),
+          identical(unlist(shown[[1]]$exhibit$columns), c("P", "Q")), identical(unlist(shown[[1]]$exhibit$rows[[2]]), c("2", "7")),
+          !grepl("Secret F two|Secret M one|ANSWERKEY|RUBRICTEXT", seen$body))
+# An image exhibit is passed on only as one of the image types the app accepts.
+run("UPDATE flex_questions SET exhibit_json=? WHERE question_text='Secret F one';", list('{"type":"image","data_uri":"javascript:alert(1)","alt":"x"}'))
+stopifnot(is.null(whole(get("/api/questions", "ana@test.edu")$json)$revealed[[1]]$exhibit))
+run("UPDATE flex_questions SET exhibit_json=? WHERE question_text='Secret F one';", list('{"type":"image","data_uri":"data:image/png;base64,AAAA","alt":"A graph"}'))
+stopifnot(identical(whole(get("/api/questions", "ana@test.edu")$json)$revealed[[1]]$exhibit$src, "data:image/png;base64,AAAA"),
+          grepl("img-src 'self' data:", get("/")$headers[["Content-Security-Policy"]], fixed = TRUE))
 # Switched off by the instructor: refused, nothing charged.
 hub$set_setting("flex_question_spending_enabled", "0")
 off <- post("/api/contribute", list(exam = "final", amount = 1), "ben@test.edu")
@@ -283,6 +305,43 @@ stopifnot(broken$status == 500L, hub$token_balance_in_course("ben@test.edu") == 
           count("SELECT COALESCE(SUM(amount),0) FROM flex_question_contributions;") == 6,
           post("/api/contribute", list(exam = "final", amount = 1), "ben@test.edu")$status == 200L)
 
+# ── Pass Insurance: the hub's insurance_checkout() ─────────────────────────
+scope_key <- hub$section_scope_key("ECON 101", "01")
+run("INSERT INTO weekly_rounds(id,label,class_date) VALUES(9,'Next class',?);", list(format(Sys.Date() + 3)))
+run("INSERT INTO scope_rounds(scope_key,round_id) VALUES(?,9);", list(scope_key))
+run("INSERT INTO insurance_products(id,scope_key,round_id,benefit,premium,status) VALUES(5,?,9,4,1.5,'open');", list(scope_key))
+ben_tokens <- hub$token_balance_in_course("ben@test.edu")
+offer <- get("/api/prices", "ben@test.edu")$json
+stopifnot(offer$pass$id == 5L, offer$pass$premium == 1.5, offer$pass$benefit == 4, isTRUE(offer$pass$open), identical(offer$pass$bought, FALSE),
+          grepl("costs 1.5 tokens", offer$insurance$lines, fixed = TRUE),
+          post("/api/insurance", list(product_id = 5))$status == 401L,
+          post("/api/insurance", list(product_id = 5), "ben@test.edu", header = "")$status == 400L,
+          post("/api/insurance", list(product_id = 6), "ben@test.edu")$status == 409L,     # not the pass on sale
+          post("/api/insurance", list(product_id = "x"), "ben@test.edu")$status == 409L,
+          post("/api/insurance", list(product_id = 5), "ana@test.edu")$status == 409L,     # she has no tokens
+          count("SELECT COUNT(*) FROM insurance_purchases;") == 0L)
+bought <- post("/api/insurance", list(product_id = 5), "ben@test.edu")
+policy <- hub$db_query("SELECT ip.user_id, ip.premium, tl.amount, tl.earning, tl.source_type FROM insurance_purchases ip JOIN token_ledger tl ON tl.id=ip.ledger_id;")
+again <- post("/api/insurance", list(product_id = 5), "ben@test.edu")
+stopifnot(bought$status == 200L, identical(bought$json$message, "Policy purchased for 1.5 tokens."), isTRUE(bought$json$prices$pass$bought),
+          bought$json$prices$on_hand == ben_tokens - 1.5, nrow(policy) == 1L, policy$user_id == "ben@test.edu", policy$amount == -1.5,
+          policy$earning == 0L, policy$source_type == "insurance_premium",
+          again$status == 409L, identical(again$json$message, "You already purchased this policy."), hub$token_balance_in_course("ben@test.edu") == ben_tokens - 1.5)
+# Sales closed by the instructor: refused.
+run("UPDATE insurance_products SET status='closed' WHERE id=5;"); run("DELETE FROM insurance_purchases;")
+closed <- post("/api/insurance", list(product_id = 5), "ben@test.edu")
+stopifnot(closed$status == 409L, identical(closed$json$message, "Insurance purchases are closed for this class date."), count("SELECT COUNT(*) FROM insurance_purchases;") == 0L)
+
+# ── Display name: the hub's set_display_name() ─────────────────────────────
+stopifnot(post("/api/name", list(name = "X"))$status == 401L, post("/api/name", list(name = "   "), "ana@test.edu")$status == 409L,
+          post("/api/name", list(name = list("a", "b")), "ana@test.edu")$status == 409L)
+renamed <- post("/api/name", list(name = "  Ana <b>Q</b> Test "), "ana@test.edu")
+stopifnot(renamed$status == 200L, identical(renamed$json$name, "Ana <b>Q</b> Test"),
+          identical(hub$db_query("SELECT display_name FROM users WHERE user_id='ana@test.edu';")$display_name, "Ana <b>Q</b> Test"),
+          identical(hub$db_query("SELECT display_name FROM users WHERE user_id='ben@test.edu';")$display_name, "Ben C"),
+          # The page writes every name and note as text, never as markup.
+          !grepl("innerHTML", get("/")$body, fixed = TRUE))
+
 # The page offers each view and never polls the read-only ones.
 html <- get("/")$body
 stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account", html, fixed = TRUE),
@@ -292,7 +351,8 @@ stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account",
           # each second it asks the cheap question, not for the page's state.
           lengths(regmatches(html, gregexpr("setInterval", html, fixed = TRUE))) == 1L,
           grepl("$('app').hidden || (active !== 'today' && !fund) || asking) return;", html, fixed = TRUE),
-          grepl("var fund = active === 'prices' && liveFund;", html, fixed = TRUE),
+          grepl("var fund = active === 'questions' && liveFund;", html, fixed = TRUE),
+          grepl('data-view="questions"', html, fixed = TRUE), grepl("api/insurance", html, fixed = TRUE), grepl("api/name", html, fixed = TRUE),
           grepl("api/reveal", html, fixed = TRUE), grepl("api/contribute", html, fixed = TRUE),
           grepl("api('GET', 'api/changed')", html, fixed = TRUE), grepl("api('GET', 'api/changed')", get("/tracker")$body, fixed = TRUE),
           grepl("if (pages[active]) load(active); else refresh();", html, fixed = TRUE))
