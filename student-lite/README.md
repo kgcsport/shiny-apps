@@ -112,12 +112,16 @@ Question Fund (`POST /api/contribute`, the hub's `fund_contribute`), buy Pass
 Insurance (`POST /api/insurance`, `insurance_checkout`), and change their
 display name (`POST /api/name`, `set_display_name`), and ask for a grade
 reweight (`POST /api/reweight-quote` for the price, then `POST /api/reweight`,
-`reweight_checkout`). Exam questions updates
+`reweight_checkout`), and buy or refund an assignment extension
+(`POST /api/extension-quote`, `POST /api/extension`, `POST /api/extension-refund`;
+`extension_checkout`, `extension_refund`, `extension_refund_request`). An
+extension purchase or refund waits on the assignment portal, up to 12 seconds
+if it hangs, and this service answers nobody else meanwhile. Exam questions updates
 within a second while a question is being funded.
 
 ## What it does not do
 
-- For students: extensions, the policy brief, and games stay in the Shiny app.
+- For students: the policy brief (by decision) and games stay in the Shiny app.
 - Students enrolled in more than one course see their primary course only.
 
 ## To put it in front of a class

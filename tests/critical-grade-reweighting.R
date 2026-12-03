@@ -122,6 +122,31 @@ submit(1, 3L)
 stopifnot(nrow(cara_requests()) == 1L,
           app$db_query("SELECT COALESCE(SUM(amount),0) t FROM token_ledger WHERE user_id='cara@test.edu';")$t == 1)
 
+# The Spend tab's extension buttons go through extension_checkout() and
+# extension_refund(): one debit and purchase, then one refund that restores it.
+app$token_credit("cara@test.edu", "cara", 40, 1L, "participation", NA, "for an extension")
+app$db_exec("INSERT INTO problem_sets(id,name,original_deadline,cloudflare_assignment_id,active) VALUES(71,'PS ahead',?,'ahead',1);", list(format(Sys.Date() + 7)))
+told <- new.env(); told$synced <- 0L; told$revoked <- 0L
+app$sync_extension_purchase <- function(purchase_id) { told$synced <- told$synced + 1L; app$db_exec("UPDATE extension_purchases SET sync_status='synced' WHERE id=?;", list(purchase_id)); list(ok=TRUE, status="synced", error="") }
+app$revoke_extension_purchase <- function(purchase_id) { told$revoked <- told$revoked + 1L; list(ok=TRUE) }
+as_cara <- function(...) shiny::testServer(app$server, {
+  rv$authed <- TRUE; rv$user_id <- "cara@test.edu"; rv$name <- "cara"; rv$course <- "ECON 342"; rv$section <- "01"
+  rv$is_admin <- FALSE; rv$is_demo <- FALSE; rv$active_course <- "ECON 342"; rv$active_section <- "01"; rv$active_sections <- "01"
+  do.call(session$setInputs, list(...)); session$flushReact()
+})
+cara_balance <- function() app$db_query("SELECT COALESCE(SUM(amount),0) t FROM token_ledger WHERE user_id='cara@test.edu';")$t
+cara_extensions <- function() app$db_query("SELECT id, hours, cost, COALESCE(refund_status,'not_refunded') refund FROM extension_purchases WHERE user_id='cara@test.edu';")
+before <- cara_balance()
+as_cara(ext_ps=72L, ext_hours=24, submit_extension=1L)       # no such assignment
+stopifnot(nrow(cara_extensions()) == 0L, cara_balance() == before)
+as_cara(ext_ps=71L, ext_hours=24, submit_extension=2L)
+bought <- cara_extensions()
+stopifnot(nrow(bought) == 1L, bought$hours == 24, bought$cost > 0, cara_balance() == before - bought$cost, told$synced == 1L)
+as_cara(refund_extension_purchase=bought$id)
+stopifnot(cara_extensions()$refund == "refunded", cara_balance() == before, told$revoked == 1L)
+as_cara(refund_extension_purchase=bought$id)                  # not twice
+stopifnot(cara_balance() == before, told$revoked == 1L)
+
 source_text <- paste(readLines(app_path, warn=FALSE), collapse="\n")
 stopifnot(grepl('type="button"', source_text, fixed=TRUE))
 stopifnot(grepl("{priority:'event'});return false;", source_text, fixed=TRUE))

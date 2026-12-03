@@ -342,7 +342,8 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
       open = identical(as.character(offer$status[1]), "open"),
       bought = nrow(q("SELECT 1 FROM insurance_purchases WHERE product_id=? AND LOWER(user_id)=LOWER(?) LIMIT 1;", list(offer$id[1], user$user_id))) > 0)
     c(list(spending = TRUE, on_hand = number(hub$token_balance_in_course(user$user_id)), pass = pass,
-           reweight_form = if (isTRUE(options[["reweight"]])) reweight_form(user)),
+           reweight_form = if (isTRUE(options[["reweight"]])) reweight_form(user),
+           extension_form = if (isTRUE(options[["extension"]])) extension_form(user)),
       hub$spend_price_data(user$user_id, options, hub$fund_question_state(scope), scope$scope_key))
   }
   # Grade reweight: what the form offers, the price of one request, and the
@@ -383,6 +384,48 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     if (length(quoted) != 1L || !is.finite(quoted) || !is.finite(now) || abs(quoted - now) > 1e-9)
       return(list(ok = FALSE, message = "The price changed. Check the price again."))
     outcome <- hub$reweight_checkout(user$user_id, user$display_name, scope_key(user), ask$from, ask$to, ask$level, ask$points)
+    list(ok = identical(outcome$type, "message"), message = outcome$message)
+  }
+  # Extensions: the form, the price of one, buying, and taking one back, each
+  # through the hub's own rule. Buying and refunding can call the assignment
+  # portal, which this service waits for (up to 12 seconds).
+  extension_form <- function(user) {
+    pricing <- hub$extension_pricing_settings()
+    sets <- q("SELECT id, name, original_deadline FROM problem_sets WHERE COALESCE(active,1)=1 ORDER BY original_deadline DESC;")
+    held <- hub$extension_purchase_rows(user$user_id)
+    list(step = number(pricing$step_hours), max = number(pricing$max_hours), shortcuts = as.list(as.numeric(pricing$shortcuts)),
+         assignments = rows_of(sets, function(ps) list(id = as.integer(ps$id), name = ps$name, due = ps$original_deadline)),
+         purchases = rows_of(held, function(r) list(id = as.integer(r$id), name = text_or(r$problem_set, "Assignment"), hours = number(r$hours),
+                                                    cost = number(r$cost), bought = r$purchased_at, status = trimws(r$status), action = r$action)))
+  }
+  extension_quote <- function(user, body) {
+    pricing <- hub$extension_pricing_settings()
+    hours <- suppressWarnings(as.numeric(body$hours %||% NA))
+    if (length(hours) != 1L || !is.finite(hours) || hours <= 0 || hours > pricing$max_hours)
+      return(list(ok = FALSE, message = sprintf("Choose between %g and %g hours.", pricing$step_hours, pricing$max_hours)))
+    if (abs(hours / pricing$step_hours - round(hours / pricing$step_hours)) > 1e-8)
+      return(list(ok = FALSE, message = sprintf("Hours must use %g-hour increments.", pricing$step_hours)))
+    cost <- hub$extension_cost_for_hours(hours, pricing)
+    if (!is.finite(cost) || cost <= 0) return(list(ok = FALSE, message = "Extension cost is not configured."))
+    ps <- q("SELECT original_deadline FROM problem_sets WHERE id=? AND COALESCE(active,1)=1;", list(suppressWarnings(as.integer(body$assignment %||% NA))))
+    if (!nrow(ps)) return(list(ok = FALSE, message = "Select an active assignment."))
+    deadline <- hub$extension_deadline(ps$original_deadline[1])
+    list(ok = TRUE, cost = number(cost), on_hand = number(hub$token_balance_in_course(user$user_id)),
+         late = !is.na(deadline) && deadline <= Sys.time())
+  }
+  extension_buy <- function(user, body) {
+    quote <- extension_quote(user, body)
+    if (!isTRUE(quote$ok)) return(quote)
+    # The student confirmed one price; a different price now means ask again.
+    shown <- suppressWarnings(as.numeric(body$cost %||% NA))
+    if (length(shown) != 1L || !is.finite(shown) || abs(shown - quote$cost) > 1e-9)
+      return(list(ok = FALSE, message = "The price changed. Check the price again."))
+    outcome <- hub$extension_checkout(user$user_id, user$display_name, scope_key(user), body$assignment, body$hours)
+    list(ok = isTRUE(outcome$bought), message = outcome$message)
+  }
+  extension_undo <- function(user, body) {
+    outcome <- if (identical(body$ask, TRUE)) hub$extension_refund_request(user$user_id, body$id)
+               else hub$extension_refund(user$user_id, user$display_name, body$id)
     list(ok = identical(outcome$type, "message"), message = outcome$message)
   }
   buy_pass <- function(user, product_id) {
@@ -818,6 +861,19 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     if (method == "POST" && path == "/api/insurance") {
       body <- read_body(req)
       result <- hub$with_setting_context(setting_context(user), { done <- buy_pass(user, body$product_id); c(done, list(prices = prices(user))) })
+      return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
+    }
+    if (method == "POST" && path == "/api/extension-quote") {
+      body <- read_body(req)
+      result <- hub$with_setting_context(setting_context(user), extension_quote(user, body))
+      return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
+    }
+    if (method == "POST" && path %in% c("/api/extension", "/api/extension-refund")) {
+      body <- read_body(req)
+      result <- hub$with_setting_context(setting_context(user), {
+        done <- if (path == "/api/extension") extension_buy(user, body) else extension_undo(user, body)
+        c(done, list(prices = prices(user)))
+      })
       return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
     }
     if (method == "POST" && path == "/api/reweight-quote") {

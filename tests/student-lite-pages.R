@@ -372,6 +372,83 @@ stopifnot(is.null(get("/api/prices", "ben@test.edu")$json$reweight_form), off$st
           identical(off$json$message, "Grade Reweight is not offered in this class."), requests() == 1L)
 hub$set_setting("reweight_spending_enabled", "1")
 
+# ── Extensions: the hub's extension_checkout() and extension_refund() ──────
+run("DELETE FROM token_ledger WHERE user_id='ben@test.edu';"); ledger("ben@test.edu", 30, 1, "for extensions")
+run("DELETE FROM problem_sets;"); run("DELETE FROM extension_purchases;")
+run("INSERT INTO problem_sets(id,name,original_deadline,cloudflare_assignment_id,active) VALUES(31,'PS ahead',?,'ahead',1),(32,'PS past','2026-01-05','past',1),(33,'PS hidden',?,'hidden',0);",
+    list(format(Sys.Date() + 7), format(Sys.Date() + 7)))
+portal <- new.env(); portal$synced <- integer(0); portal$revoked <- integer(0); portal$up <- TRUE
+hub$sync_extension_purchase <- function(purchase_id) {
+  if (!portal$up) return(list(ok = FALSE, status = "failed", error = "portal down"))
+  portal$synced <- c(portal$synced, purchase_id); hub$db_exec("UPDATE extension_purchases SET sync_status='synced' WHERE id=?;", list(purchase_id)); list(ok = TRUE, status = "synced", error = "")
+}
+hub$revoke_extension_purchase <- function(purchase_id) if (portal$up) { portal$revoked <- c(portal$revoked, purchase_id); list(ok = TRUE) } else list(ok = FALSE, error = "portal down")
+want <- function(hours = 24, assignment = 31, ...) list(assignment = assignment, hours = hours, ...)
+held <- function() hub$db_query("SELECT ep.id, ep.problem_set_id, ep.hours, ep.cost, COALESCE(ep.approval_status,'approved') approval, COALESCE(ep.refund_status,'not_refunded') refund, tl.amount, tl.source_type
+                                 FROM extension_purchases ep JOIN token_ledger tl ON tl.id=ep.ledger_id WHERE ep.user_id='ben@test.edu' ORDER BY ep.id;")
+balance <- function() hub$token_balance_in_course("ben@test.edu", "econ 101")
+shown <- get("/api/prices", "ben@test.edu")$json
+form <- shown$extension_form
+price <- post("/api/extension-quote", want(), "ben@test.edu")
+day <- price$json$cost
+stopifnot(identical(names_of(form$assignments), c("PS ahead", "PS past")), form$max == 168, isTRUE(all.equal(as.numeric(unlist(form$shortcuts)), c(24, 48, 72))), !length(form$purchases),
+          price$status == 200L, day > 0, !isTRUE(price$json$late), price$json$on_hand == 30,
+          identical(as.character(day), Filter(function(r) identical(r$length, "24 hours"), shown$extension$rows)[[1]]$tokens),
+          isTRUE(post("/api/extension-quote", want(assignment = 32), "ben@test.edu")$json$late),
+          post("/api/extension-quote", want())$status == 401L, post("/api/extension", want(cost = day))$status == 401L,
+          post("/api/extension-refund", list(id = 1))$status == 401L,
+          post("/api/extension-quote", want(assignment = 33), "ben@test.edu")$status == 409L,    # not active
+          post("/api/extension-quote", want(hours = 500), "ben@test.edu")$status == 409L,
+          post("/api/extension-quote", want(hours = 0.01), "ben@test.edu")$status == 409L,
+          post("/api/extension-quote", want(hours = "x"), "ben@test.edu")$status == 409L,
+          identical(post("/api/extension", want(), "ben@test.edu")$json$message, "The price changed. Check the price again."),
+          identical(post("/api/extension", want(cost = day + 1), "ben@test.edu")$json$message, "The price changed. Check the price again."),
+          post("/api/extension", want(cost = day), "ana@test.edu")$status == 409L,              # she cannot pay
+          nrow(held()) == 0L, balance() == 30, !length(portal$synced))
+# Before the deadline: bought, charged once, and the portal is told.
+bought <- post("/api/extension", want(cost = day), "ben@test.edu")
+first <- held()
+stopifnot(bought$status == 200L, grepl("Your online assignment deadline is updated.", bought$json$message, fixed = TRUE),
+          nrow(first) == 1L, first$problem_set_id == 31L, first$hours == 24, first$cost == day, first$approval == "approved",
+          first$amount == -day, first$source_type == "extension", balance() == 30 - day, identical(portal$synced, first$id),
+          bought$json$prices$on_hand == 30 - day, identical(bought$json$prices$extension_form$purchases[[1]]$status, "Active"),
+          identical(bought$json$prices$extension_form$purchases[[1]]$action, "refund"))
+# After the deadline: recorded for the instructor to approve; the portal is not told.
+late <- post("/api/extension", want(assignment = 32, cost = day), "ben@test.edu")
+both <- held()
+stopifnot(late$status == 200L, grepl("sent for instructor approval", late$json$message, fixed = TRUE), nrow(both) == 2L,
+          both$approval[2] == "pending", length(portal$synced) == 1L, balance() == 30 - 2 * day)
+# Refunds: only your own; yourself before the deadline, by request after it.
+mine <- both$id[1]; past <- both$id[2]
+status_of <- function(id) hub$db_query("SELECT COALESCE(refund_status,'not_refunded') s FROM extension_purchases WHERE id=?;", list(id))$s
+stopifnot(post("/api/extension-refund", list(id = mine), "ana@test.edu")$status == 409L,
+          post("/api/extension-refund", list(id = mine, ask = TRUE), "ana@test.edu")$status == 409L,
+          identical(post("/api/extension-refund", list(id = past), "ben@test.edu")$json$message, "Extensions can only be refunded before the original assignment deadline."),
+          status_of(mine) == "not_refunded", status_of(past) == "not_refunded", balance() == 30 - 2 * day)
+# The portal is down: the refund fails, no tokens move, and it is marked for review.
+portal$up <- FALSE
+stuck <- post("/api/extension-refund", list(id = mine), "ben@test.edu")
+stopifnot(stuck$status == 409L, identical(stuck$json$message, "Refund failed: portal down"), status_of(mine) == "failed", balance() == 30 - 2 * day)
+portal$up <- TRUE; run("UPDATE extension_purchases SET refund_status='not_refunded' WHERE id=?;", list(mine))
+back <- post("/api/extension-refund", list(id = mine), "ben@test.edu")
+asked <- post("/api/extension-refund", list(id = past, ask = TRUE), "ben@test.edu")
+stopifnot(back$status == 200L, identical(back$json$message, sprintf("Refunded %d tokens for PS ahead.", as.integer(day))),
+          status_of(mine) == "refunded", identical(portal$revoked, mine), balance() == 30 - day,
+          count("SELECT COUNT(*) FROM token_ledger WHERE source_type='extension_refund';") == 1L,
+          post("/api/extension-refund", list(id = mine), "ben@test.edu")$status == 409L, balance() == 30 - day,   # not twice
+          asked$status == 200L, status_of(past) == "requested", balance() == 30 - day,
+          identical(asked$json$prices$extension_form$purchases[[which(vapply(asked$json$prices$extension_form$purchases, function(x) x$id == past, logical(1)))]]$status, "Refund requested"))
+# The portal is down at purchase: the purchase stands and says the deadline has not moved yet.
+portal$up <- FALSE
+waiting <- post("/api/extension", want(cost = day), "ben@test.edu")
+stopifnot(waiting$status == 200L, grepl("online deadline sync is pending: portal down", waiting$json$message, fixed = TRUE), nrow(held()) == 3L)
+# Switched off for the class.
+hub$set_setting("extension_spending_enabled", "0")
+off <- post("/api/extension", want(cost = day), "ben@test.edu")
+stopifnot(is.null(get("/api/prices", "ben@test.edu")$json$extension_form), off$status == 409L,
+          identical(off$json$message, "Assignment Extension is not offered in this class."), nrow(held()) == 3L)
+hub$set_setting("extension_spending_enabled", "1")
+
 # ── Display name: the hub's set_display_name() ─────────────────────────────
 stopifnot(post("/api/name", list(name = "X"))$status == 401L, post("/api/name", list(name = "   "), "ana@test.edu")$status == 409L,
           post("/api/name", list(name = list("a", "b")), "ana@test.edu")$status == 409L)
@@ -393,6 +470,7 @@ stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account",
           grepl("$('app').hidden || (active !== 'today' && !fund) || asking) return;", html, fixed = TRUE),
           grepl("var fund = active === 'questions' && liveFund;", html, fixed = TRUE),
           grepl('data-view="questions"', html, fixed = TRUE), grepl("api/insurance", html, fixed = TRUE), grepl("api/name", html, fixed = TRUE),
+          grepl("api/extension-quote", html, fixed = TRUE), grepl("act('api/extension', ask, 'prices')", html, fixed = TRUE), grepl("api/extension-refund", html, fixed = TRUE),
           grepl("api/reweight-quote", html, fixed = TRUE), grepl("act('api/reweight', ask, 'prices')", html, fixed = TRUE),
           grepl("api/reveal", html, fixed = TRUE), grepl("api/contribute", html, fixed = TRUE),
           grepl("api('GET', 'api/changed')", html, fixed = TRUE), grepl("api('GET', 'api/changed')", get("/tracker")$body, fixed = TRUE),

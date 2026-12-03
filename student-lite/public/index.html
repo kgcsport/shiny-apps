@@ -435,6 +435,48 @@
     });
   }
 
+  // Buy extra time: choose, see the price, then confirm that price. Below it,
+  // the extensions already bought and what can be done about each.
+  function extensionForm(card, f) {
+    add(card, 'p', { 'class': 'revealed-head' }, 'Buy an extension');
+    if (!f.assignments.length) add(card, 'p', { 'class': 'sub' }, 'No assignments are currently available for extensions.');
+    else {
+      var form = add(card, 'form', { 'class': 'pay' });
+      var ps = add(add(form, 'label', {}, 'Assignment '), 'select', { id: 'ext-ps' });
+      f.assignments.forEach(function (a) { add(ps, 'option', { value: String(a.id) }, a.name); });
+      var start = f.shortcuts.length ? f.shortcuts[0] : f.step;
+      var hours = add(add(form, 'label', {}, 'Hours '), 'input', { id: 'ext-hours', type: 'number', min: String(f.step), max: String(f.max), step: String(f.step), value: String(start), inputmode: 'numeric' });
+      add(form, 'button', { type: 'submit' }, 'Check price');
+      var answer = add(card, 'div', { id: 'ext-answer' });
+      [ps, hours].forEach(function (node) { node.addEventListener('change', function () { answer.textContent = ''; }); });
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var ask = { assignment: Number(ps.value), hours: Number(hours.value) }, name = ps.options[ps.selectedIndex].textContent;
+        answer.textContent = 'Checking…';
+        api('POST', 'api/extension-quote', ask).then(function (res) { return res.json(); }).then(function (q) {
+          answer.textContent = '';
+          if (!q.ok) { add(answer, 'p', { 'class': 'status closed', role: 'status' }, q.message || q.error || 'Could not check the price.'); return; }
+          var words = points(q.cost) + (q.cost === 1 ? ' token' : ' tokens');
+          if (q.on_hand < q.cost) { add(answer, 'p', { 'class': 'sub' }, 'This costs ' + words + '; you have ' + points(q.on_hand) + '.'); return; }
+          add(answer, 'p', {}, ask.hours + ' more ' + (ask.hours === 1 ? 'hour' : 'hours') + ' on ' + name + ' costs ' + words + '. You would have ' + points(q.on_hand - q.cost) + ' left.');
+          if (q.late) add(answer, 'p', { 'class': 'sub' }, 'The original deadline has passed, so your instructor must approve this before the deadline moves.');
+          confirmButton(answer, 'Buy this extension', 'Spend ' + words + ' now? ', 'Yes, buy it',
+            function () { ask.cost = q.cost; return act('api/extension', ask, 'prices'); });
+        }).catch(function () { answer.textContent = 'Could not reach the server. Nothing was changed.'; });
+      });
+    }
+    if (!f.purchases.length) return;
+    add(card, 'p', { 'class': 'revealed-head' }, 'Your extensions');
+    add(card, 'p', { 'class': 'sub' }, 'Before the original deadline you can refund an extension yourself. After it, you can ask; your instructor decides.');
+    f.purchases.forEach(function (x) {
+      add(card, 'p', {}, x.name + ' · ' + x.hours + (x.hours === 1 ? ' hour' : ' hours') + ' · ' + points(x.cost) + (x.cost === 1 ? ' token' : ' tokens') + ' · ' + x.status);
+      if (x.action === 'refund') confirmButton(card, 'Refund', 'Refund this extension and restore the tokens? ', 'Yes, refund it',
+        function () { return act('api/extension-refund', { id: x.id }, 'prices'); });
+      if (x.action === 'request') confirmButton(card, 'Request refund', 'Ask your instructor to refund this extension? ', 'Yes, ask',
+        function () { return act('api/extension-refund', { id: x.id, ask: true }, 'prices'); });
+    });
+  }
+
   // Ask to move grade weight: choose, see the price, then confirm that price.
   function reweightForm(card, f) {
     if (f.pending) { add(card, 'p', {}, 'You have a ' + f.pending + '-point request waiting for your instructor. You can ask again once it is reviewed.'); return; }
@@ -492,6 +534,7 @@
       any = true; card = section(box, data.extension.title); lines(card, data.extension.intro);
       table(card, [{ text: 'Length' }, { text: 'Tokens', n: 1 }], rows(data.extension.rows, ['length', 'tokens']));
       lines(card, data.extension.lines, 'sub'); how(card, data.extension.how);
+      if (data.extension_form) extensionForm(card, data.extension_form);
     }
     if (data.reweight) {
       any = true; card = section(box, data.reweight.title); lines(card, data.reweight.intro);

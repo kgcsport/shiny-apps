@@ -4568,6 +4568,134 @@ reweight_checkout <- function(uid, dname, scope_key, from, to, level, points, se
   list(message = sprintf("Request submitted (%d tokens spent). Your instructor will review it.", as.integer(cost)), type = "message")
 }
 
+# ── Assignment extensions: buying, refunding, and what a student holds ───────
+# Outside the Shiny server so the fast page uses the same rules. Each returns
+# the message to show; type "message" means it went through.
+extension_deadline <- function(raw) {
+  raw <- as.character(raw %||% "")
+  suppressWarnings(as.POSIXct(if (grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", raw)) paste(raw, "23:59:59") else raw, tz = "UTC"))
+}
+extension_checkout <- function(uid, dname, scope_key, problem_set_id, hours, setting = class_setting) {
+  if (!identical(as.character(setting("spending_enabled", "1")), "1"))
+    return(list(message = "Spending options are not active for this class environment.", type = "warning"))
+  if (!isTRUE(spend_options_for(scope_key, setting)[["extension"]]))
+    return(list(message = "Assignment Extension is not offered in this class.", type = "warning"))
+  pricing <- extension_pricing_settings()
+  hrs <- suppressWarnings(as.numeric(hours %||% NA_real_))
+  if (length(hrs) != 1L || !is.finite(hrs) || hrs <= 0 || hrs > pricing$max_hours)
+    return(list(message = sprintf("Choose between %g and %g hours.", pricing$step_hours, pricing$max_hours), type = "error"))
+  step_multiple <- hrs / pricing$step_hours
+  if (abs(step_multiple - round(step_multiple)) > 1e-8)
+    return(list(message = sprintf("Hours must use %g-hour increments.", pricing$step_hours), type = "error"))
+  cost <- extension_cost_for_hours(hrs, pricing)
+  bal <- token_balance_in_course(uid)
+  if (!is.finite(cost) || cost <= 0) return(list(message = "Extension cost is not configured.", type = "error"))
+  if (bal < cost)
+    return(list(message = sprintf("Not enough tokens (need %d, have %d).", as.integer(cost), as.integer(bal)), type = "error"))
+  ps_id <- suppressWarnings(as.integer(problem_set_id %||% 0))
+  if (length(ps_id) != 1L || is.na(ps_id)) ps_id <- 0L
+  ps <- tryCatch(db_query("SELECT name, original_deadline FROM problem_sets WHERE id=? AND COALESCE(active,1)=1;", list(ps_id)),
+                 error = function(e) data.frame())
+  if (ps_id <= 0 || !nrow(ps)) return(list(message = "Select an active assignment.", type = "error"))
+  deadline <- extension_deadline(ps$original_deadline[1])
+  approval_status <- if (!is.na(deadline) && deadline <= Sys.time()) "pending" else "approved"
+  checkout <- tryCatch(record_extension_purchase(
+    user_id = uid, display_name = dname, problem_set_id = ps_id,
+    hours = hrs, cost = cost, approval_status = approval_status,
+    note = sprintf("%g-hour extension for %s%s", hrs, ps$name[1],
+                   if (approval_status == "pending") " (awaiting instructor approval)" else "")),
+    error = function(e) e)
+  if (inherits(checkout, "error"))
+    return(list(message = paste0("Extension was not purchased: ", conditionMessage(checkout)), type = "error", duration = 12, bought = FALSE))
+  if (approval_status == "pending")
+    return(list(message = sprintf("Purchase recorded for %d tokens and sent for instructor approval because the original deadline has passed.", as.integer(cost)),
+                type = "message", duration = 10, bought = TRUE))
+  sync <- sync_extension_purchase(checkout$purchase_id)
+  if (isTRUE(sync$ok))
+    list(message = sprintf("Purchased a %g-hour extension for %d tokens. Your online assignment deadline is updated.", hrs, as.integer(cost)),
+         type = "message", duration = 8, bought = TRUE)
+  else
+    list(message = sprintf("Extension purchased and recorded, but online deadline sync is pending: %s", sync$error),
+         type = "warning", duration = 12, bought = TRUE)
+}
+# A student takes back their own extension before the original deadline.
+extension_refund <- function(uid, dname, purchase_id) {
+  purchase_id <- suppressWarnings(as.integer(purchase_id %||% 0L))
+  if (length(purchase_id) != 1L || is.na(purchase_id)) purchase_id <- 0L
+  row <- tryCatch(db_query(
+    "SELECT ep.id, ep.user_id, ep.cost, ep.purchased_at,
+            COALESCE(ep.refund_status,'not_refunded') AS refund_status,
+            COALESCE(ep.sync_status,'pending') AS sync_status,
+            ps.name AS problem_set, ps.original_deadline
+     FROM extension_purchases ep LEFT JOIN problem_sets ps ON ps.id=ep.problem_set_id
+     WHERE ep.id=? AND ep.user_id=? LIMIT 1;", list(purchase_id, uid)),
+    error=function(e) data.frame())
+  if (!nrow(row)) return(list(message = "Extension purchase not found.", type = "error", changed = FALSE))
+  if (!identical(as.character(row$refund_status[1] %||% "not_refunded"), "not_refunded"))
+    return(list(message = "That extension has already been refunded or is being processed.", type = "warning", changed = FALSE))
+  deadline <- extension_deadline(row$original_deadline[1])
+  if (is.na(deadline) || deadline <= Sys.time())
+    return(list(message = "Extensions can only be refunded before the original assignment deadline.", type = "warning", changed = FALSE))
+  claimed <- extension_refund_claim(purchase_id, uid)
+  if (!identical(as.integer(claimed), 1L))
+    return(list(message = "That extension has already been refunded or is being processed.", type = "warning", changed = FALSE))
+  if (identical(as.character(row$sync_status[1] %||% "pending"), "synced")) {
+    revoke <- revoke_extension_purchase(purchase_id)
+    if (!isTRUE(revoke$ok)) {
+      db_exec("UPDATE extension_purchases SET refund_status='failed',refund_error=? WHERE id=?;",
+              list(revoke$error %||% "Worker entitlement could not be revoked", purchase_id))
+      return(list(message = paste("Refund failed:", revoke$error %||% "Worker entitlement could not be revoked"), type = "error", duration = 10, changed = FALSE))
+    }
+  }
+  refund_lid <- token_credit(uid, dname, as.numeric(row$cost[1]), 0L,
+                             "extension_refund", purchase_id,
+                             note=sprintf("Refund for %s extension", row$problem_set[1] %||% "assignment"))
+  finalized <- extension_refund_finalize(purchase_id, refund_lid)
+  if (!identical(as.integer(finalized), 1L))
+    return(list(message = "Refund credit was recorded but the purchase status needs review.", type = "error", duration = 12, changed = TRUE))
+  list(message = sprintf("Refunded %d tokens for %s.", as.integer(row$cost[1]), row$problem_set[1] %||% "the extension"), type = "message", duration = 8, changed = TRUE)
+}
+# After the deadline a student can only ask; the instructor decides.
+extension_refund_request <- function(uid, purchase_id) {
+  purchase_id <- suppressWarnings(as.integer(purchase_id %||% 0L))
+  if (length(purchase_id) != 1L || is.na(purchase_id)) purchase_id <- 0L
+  changed <- db_exec("UPDATE extension_purchases SET refund_status='requested',refund_error='' WHERE id=? AND user_id=? AND COALESCE(refund_status,'not_refunded')='not_refunded';", list(purchase_id, uid))
+  if (identical(as.integer(changed), 1L))
+    list(message = "Refund request sent to your instructor. Tokens will be restored if approved.", type = "message", duration = 8, changed = TRUE)
+  else list(message = "That extension is not available for a new refund request.", type = "warning", changed = FALSE)
+}
+# A student's extension purchases, each with its status in words and what the
+# student may do about it: "refund", "request" or nothing.
+extension_purchase_rows <- function(uid) {
+  purchases <- tryCatch(db_query(
+    "SELECT ep.id, ep.hours, ep.cost, ep.purchased_at,
+            COALESCE(ep.refund_status,'not_refunded') AS refund_status,
+            ep.refunded_at, ep.refund_error, COALESCE(ep.approval_status,'approved') AS approval_status, ps.name AS problem_set,
+            ps.original_deadline, COALESCE(ep.sync_status,'pending') AS sync_status
+     FROM extension_purchases ep
+     LEFT JOIN problem_sets ps ON ps.id=ep.problem_set_id
+     WHERE ep.user_id=? ORDER BY ep.purchased_at DESC LIMIT 20;",
+    list(uid)), error = function(e) data.frame())
+  if (!nrow(purchases)) return(cbind(purchases, status = character(0), action = character(0)))
+  # Each deadline is read on its own: the stored formats differ by row.
+  after_deadline <- vapply(purchases$original_deadline, function(raw) {
+    deadline <- suppressWarnings(as.POSIXct(raw, tz="UTC"))
+    !is.na(deadline) && deadline <= Sys.time()
+  }, logical(1), USE.NAMES = FALSE)
+  refund_status <- as.character(purchases$refund_status)
+  # A pending Worker sync must not strand the student's local purchase. If no
+  # entitlement was created remotely, refunding only needs to restore the
+  # local token debit; extension_refund() skips revocation.
+  refundable <- refund_status == "not_refunded"
+  purchases$status <- ifelse(refund_status == "refunded", paste("Refunded", ifelse(is.na(purchases$refunded_at), "", as.character(purchases$refunded_at))),
+    ifelse(refund_status == "requested", "Refund requested",
+    ifelse(as.character(purchases$approval_status) == "pending", "Awaiting instructor approval",
+    ifelse(as.character(purchases$sync_status) != "synced", "Pending sync",
+    ifelse(after_deadline, "Past deadline", "Active")))))
+  purchases$action <- ifelse(refundable & !after_deadline, "refund", ifelse(refundable & after_deadline, "request", ""))
+  purchases
+}
+
 # ── Candidate Question Fund: reading its state ───────────────────────────────
 # Outside the Shiny server so the fast pages read the same state. `scope` is
 # the class being asked about: list(course, sections, scope_key). `setting`
@@ -9161,15 +9289,7 @@ server <- function(input, output, session) {
   output$spend_history <- renderUI({
     req(rv$authed)
     rv$extensions_ver
-    purchases <- tryCatch(db_query(
-      "SELECT ep.id, ep.hours, ep.cost, ep.purchased_at,
-              COALESCE(ep.refund_status,'not_refunded') AS refund_status,
-              ep.refunded_at, ep.refund_error, COALESCE(ep.approval_status,'approved') AS approval_status, ps.name AS problem_set,
-              ps.original_deadline, COALESCE(ep.sync_status,'pending') AS sync_status
-       FROM extension_purchases ep
-       LEFT JOIN problem_sets ps ON ps.id=ep.problem_set_id
-       WHERE ep.user_id=? ORDER BY ep.purchased_at DESC LIMIT 20;",
-      list(rv$user_id)), error = function(e) data.frame())
+    purchases <- extension_purchase_rows(rv$user_id)
     rows <- tryCatch(db_query(paste0(
       "SELECT amount, source_type, note, created_at FROM token_ledger
        WHERE user_id=? AND earning=0 AND ", row_course_sql("token_ledger"), "=? ORDER BY created_at DESC LIMIT 20;"),
@@ -9181,34 +9301,16 @@ server <- function(input, output, session) {
         tags$thead(tags$tr(tags$th("Assignment"), tags$th("Hours"), tags$th("Purchased"), tags$th("Status"), tags$th(""))),
         tags$tbody(lapply(seq_len(nrow(purchases)), function(i) {
           r <- purchases[i, ]
-          deadline <- suppressWarnings(as.POSIXct(r$original_deadline, tz="UTC"))
-          synced <- identical(as.character(r$sync_status %||% "pending"), "synced")
-          # A pending Worker sync must not strand the student's local purchase.
-          # If no entitlement was created remotely, refunding only needs to
-          # restore the local token debit; the handler below skips revocation.
-          refundable <- identical(as.character(r$refund_status %||% "not_refunded"), "not_refunded")
-          after_deadline <- !is.na(deadline) && deadline <= Sys.time()
-          eligible <- refundable && !after_deadline
-          status <- if (identical(as.character(r$refund_status %||% ""), "refunded")) {
-            paste("Refunded", as.character(r$refunded_at %||% ""))
-          } else if (identical(as.character(r$refund_status %||% ""), "requested")) {
-            "Refund requested"
-          } else if (identical(as.character(r$approval_status %||% "approved"), "pending")) {
-            "Awaiting instructor approval"
-          } else if (!synced) {
-            "Pending sync"
-          } else if (!is.na(deadline) && deadline <= Sys.time()) {
-            "Past deadline"
-          } else "Active"
+          status <- r$status
           tags$tr(
             tags$td(r$problem_set %||% "Assignment"),
             tags$td(sprintf("%g", as.numeric(r$hours))),
             tags$td(tryCatch(format(as.POSIXct(r$purchased_at), "%b %d"), error=function(e) "")),
             tags$td(title=as.character(r$refund_error %||% ""), status),
-            tags$td(if (eligible) tags$button(class="btn btn-xs btn-outline-warning",
+            tags$td(if (identical(r$action, "refund")) tags$button(class="btn btn-xs btn-outline-warning",
               style="padding:.1rem .35rem;font-size:.72rem;",
               onclick=sprintf("if(confirm('Refund this extension and restore the tokens?')) Shiny.setInputValue('refund_extension_purchase',%d,{priority:'event'});", as.integer(r$id)),
-              "Refund") else if (refundable && after_deadline && !identical(as.character(r$refund_status %||% ""), "requested")) tags$button(class="btn btn-xs btn-outline-warning",
+              "Refund") else if (identical(r$action, "request")) tags$button(class="btn btn-xs btn-outline-warning",
               style="padding:.1rem .35rem;font-size:.72rem;",
               onclick=sprintf("if(confirm('Request an instructor refund for this extension?')) Shiny.setInputValue('request_extension_refund',%d,{priority:'event'});", as.integer(r$id)),
               "Request refund") else "")
@@ -9234,63 +9336,21 @@ server <- function(input, output, session) {
     tagList(purchase_ui, tags$h6(style="font-weight:700;color:#951829;margin-top:.8rem;", "Spending history"), history_ui)
   })
 
+  # The rules are extension_refund_request() and extension_refund(); these
+  # pass them the signed-in student and show the answer.
   observeEvent(input$request_extension_refund, {
     req(rv$authed, rv$user_id)
-    purchase_id <- suppressWarnings(as.integer(input$request_extension_refund %||% 0L))
-    changed <- db_exec("UPDATE extension_purchases SET refund_status='requested',refund_error='' WHERE id=? AND user_id=? AND COALESCE(refund_status,'not_refunded')='not_refunded';", list(purchase_id, rv$user_id))
-    if (identical(as.integer(changed), 1L)) {
-      rv$extensions_ver <- rv$extensions_ver + 1L
-      showNotification("Refund request sent to your instructor. Tokens will be restored if approved.", type="message", duration=8)
-    } else showNotification("That extension is not available for a new refund request.", type="warning")
+    outcome <- extension_refund_request(rv$user_id, input$request_extension_refund)
+    if (isTRUE(outcome$changed)) rv$extensions_ver <- rv$extensions_ver + 1L
+    showNotification(outcome$message, type = outcome$type, duration = outcome$duration %||% 5)
   }, ignoreNULL=TRUE)
 
   observeEvent(input$refund_extension_purchase, {
     req(rv$authed, rv$user_id)
     if (rv$is_demo) { showNotification("Demo mode purchases cannot be refunded.", type="warning"); return() }
-    purchase_id <- suppressWarnings(as.integer(input$refund_extension_purchase %||% 0L))
-    row <- tryCatch(db_query(
-      "SELECT ep.id, ep.user_id, ep.cost, ep.purchased_at,
-              COALESCE(ep.refund_status,'not_refunded') AS refund_status,
-              COALESCE(ep.sync_status,'pending') AS sync_status,
-              ps.name AS problem_set, ps.original_deadline
-       FROM extension_purchases ep LEFT JOIN problem_sets ps ON ps.id=ep.problem_set_id
-       WHERE ep.id=? AND ep.user_id=? LIMIT 1;", list(purchase_id, rv$user_id)),
-      error=function(e) data.frame())
-    if (!nrow(row)) { showNotification("Extension purchase not found.", type="error"); return() }
-    if (!identical(as.character(row$refund_status[1] %||% "not_refunded"), "not_refunded")) {
-      showNotification("That extension has already been refunded or is being processed.", type="warning"); return()
-    }
-    deadline_raw <- as.character(row$original_deadline[1] %||% "")
-    deadline <- suppressWarnings(as.POSIXct(
-      if (grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", deadline_raw)) paste(deadline_raw, "23:59:59") else deadline_raw,
-      tz="UTC"))
-    if (is.na(deadline) || deadline <= Sys.time()) {
-      showNotification("Extensions can only be refunded before the original assignment deadline.", type="warning"); return()
-    }
-    claimed <- extension_refund_claim(purchase_id, rv$user_id)
-    if (!identical(as.integer(claimed), 1L)) {
-      showNotification("That extension has already been refunded or is being processed.", type="warning"); return()
-    }
-    if (identical(as.character(row$sync_status[1] %||% "pending"), "synced")) {
-      revoke <- revoke_extension_purchase(purchase_id)
-      if (!isTRUE(revoke$ok)) {
-        db_exec("UPDATE extension_purchases SET refund_status='failed',refund_error=? WHERE id=?;",
-                list(revoke$error %||% "Worker entitlement could not be revoked", purchase_id))
-        showNotification(paste("Refund failed:", revoke$error %||% "Worker entitlement could not be revoked"), type="error", duration=10)
-        return()
-      }
-    }
-    refund_lid <- token_credit(rv$user_id, rv$name, as.numeric(row$cost[1]), 0L,
-                               "extension_refund", purchase_id,
-                               note=sprintf("Refund for %s extension", row$problem_set[1] %||% "assignment"))
-    finalized <- extension_refund_finalize(purchase_id, refund_lid)
-    if (!identical(as.integer(finalized), 1L)) {
-      showNotification("Refund credit was recorded but the purchase status needs review.", type="error", duration=12)
-      rv$extensions_ver <- rv$extensions_ver + 1L
-      return()
-    }
-    rv$extensions_ver <- rv$extensions_ver + 1L
-    showNotification(sprintf("Refunded %d tokens for %s.", as.integer(row$cost[1]), row$problem_set[1] %||% "the extension"), type="message", duration=8)
+    outcome <- extension_refund(rv$user_id, rv$name, input$refund_extension_purchase)
+    if (isTRUE(outcome$changed)) rv$extensions_ver <- rv$extensions_ver + 1L
+    showNotification(outcome$message, type = outcome$type, duration = outcome$duration %||% 5)
   }, ignoreNULL=TRUE)
 
   observeEvent(input$submit_insurance_purchase, {
@@ -9307,62 +9367,14 @@ server <- function(input, output, session) {
     showNotification(checkout$message, type = checkout$type)
   }, ignoreNULL=TRUE)
 
+  # The rule is extension_checkout(); this passes it the signed-in student
+  # and the form, and shows its answer.
   observeEvent(input$submit_extension, {
     req(rv$authed, rv$user_id)
     if (rv$is_demo) { showNotification("Demo mode.", type = "warning"); return() }
-    if (!spending_enabled_for_scope()) { showNotification(spending_disabled_message, type = "warning"); return() }
-    if (!spend_option_enabled("extension")) { showNotification(spend_option_disabled_message("extension"), type = "warning"); return() }
-    pricing <- extension_pricing_settings()
-    hrs <- suppressWarnings(as.numeric(input$ext_hours %||% NA_real_))
-    if (!is.finite(hrs) || hrs <= 0 || hrs > pricing$max_hours) {
-      showNotification(sprintf("Choose between %g and %g hours.", pricing$step_hours, pricing$max_hours),
-                       type = "error"); return()
-    }
-    step_multiple <- hrs / pricing$step_hours
-    if (abs(step_multiple - round(step_multiple)) > 1e-8) {
-      showNotification(sprintf("Hours must use %g-hour increments.", pricing$step_hours),
-                       type = "error"); return()
-    }
-    cost <- extension_cost_for_hours(hrs, pricing)
-    bal  <- isolate(token_bal())
-    if (!is.finite(cost) || cost <= 0) { showNotification("Extension cost is not configured.", type = "error"); return() }
-    if (bal < cost) {
-      showNotification(sprintf("Not enough tokens (need %d, have %d).", as.integer(cost), as.integer(bal)),
-                       type = "error"); return()
-    }
-    ps_id <- as.integer(input$ext_ps %||% 0)
-    ps <- tryCatch(db_query("SELECT name, original_deadline FROM problem_sets WHERE id=? AND COALESCE(active,1)=1;", list(ps_id)),
-                   error = function(e) data.frame())
-    if (ps_id <= 0 || !nrow(ps)) { showNotification("Select an active assignment.", type = "error"); return() }
-    deadline_raw <- as.character(ps$original_deadline[1] %||% "")
-    deadline <- suppressWarnings(as.POSIXct(
-      if (grepl("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", deadline_raw)) paste(deadline_raw, "23:59:59") else deadline_raw,
-      tz="UTC"))
-    approval_status <- if (!is.na(deadline) && deadline <= Sys.time()) "pending" else "approved"
-    checkout <- tryCatch(record_extension_purchase(
-      user_id = rv$user_id, display_name = rv$name, problem_set_id = ps_id,
-      hours = hrs, cost = cost, approval_status = approval_status,
-      note = sprintf("%g-hour extension for %s%s", hrs, ps$name[1],
-                     if (approval_status == "pending") " (awaiting instructor approval)" else "")),
-      error = function(e) e)
-    if (inherits(checkout, "error")) {
-      showNotification(paste0("Extension was not purchased: ", conditionMessage(checkout)),
-                       type = "error", duration = 12)
-      return()
-    }
-    purchase_id <- checkout$purchase_id
-    rv$extensions_ver <- rv$extensions_ver + 1L
-    if (approval_status == "pending") {
-      showNotification(sprintf("Purchase recorded for %d tokens and sent for instructor approval because the original deadline has passed.", as.integer(cost)), type="message", duration=10)
-    } else {
-      sync <- sync_extension_purchase(purchase_id)
-      rv$extensions_ver <- rv$extensions_ver + 1L
-      if (isTRUE(sync$ok))
-        showNotification(sprintf("Purchased a %g-hour extension for %d tokens. Your online assignment deadline is updated.", hrs, as.integer(cost)), type = "message", duration = 8)
-      else
-        showNotification(sprintf("Extension purchased and recorded, but online deadline sync is pending: %s", sync$error), type = "warning", duration = 12)
-    }
-    rv$spend_mode <- NULL
+    outcome <- extension_checkout(rv$user_id, rv$name, current_scope_key(), input$ext_ps, input$ext_hours, setting = get_scoped_setting)
+    showNotification(outcome$message, type = outcome$type, duration = outcome$duration %||% 5)
+    if (isTRUE(outcome$bought)) { rv$extensions_ver <- rv$extensions_ver + 1L; rv$spend_mode <- NULL }
   })
 
   # The rule is reweight_checkout(); this passes it the signed-in student and

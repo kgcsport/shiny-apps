@@ -26,7 +26,11 @@ for (needle in token_admin_contract) stopifnot(grepl(needle, app_text, fixed=TRU
 for (needle in c("user_environments", "session_environment_rows <- function()", "pin_session_environment()", "input$environment_course_sel", "input$environment_section_sel")) stopifnot(grepl(needle, app_text, fixed=TRUE))
 spend_contract <- c("spending_enabled_for_scope <- function()", "spending_enabled", "save_spending_options_btn", "Spending is not active.", "open_spending_mode <- function(mode)")
 for (needle in spend_contract) stopifnot(grepl(needle, app_text, fixed=TRUE))
-stopifnot(length(gregexpr("if (!spending_enabled_for_scope())", app_text, fixed=TRUE)[[1]]) >= 4L)
+# Each checkout (insurance, extension, reweight, question fund) refuses when
+# spending is off for the class. The checkouts live outside the Shiny server
+# and read the switch through the `setting` they are given.
+stopifnot(length(gregexpr("if (!identical(as.character(setting(\"spending_enabled\", \"1\")), \"1\"))", app_text, fixed=TRUE)[[1]]) >= 4L,
+          grepl("if (!spending_enabled_for_scope())", app_text, fixed=TRUE))
 
 legacy <- admin_assignments_for("legacy@vassar.edu")
 stopifnot(nrow(legacy) == 1L, legacy$role[1] == "super_admin")
