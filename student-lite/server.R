@@ -194,6 +194,71 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
                                        practice = practice) else NULL,
          bidding = bidding_status(round), no_anchor = no_anchor, jobs = jobs)
   }
+  # ── Account: grades, jobs and token history, read-only ─────────────────────
+  # Fetched when the student opens the Account view, never on a timer. Every
+  # number comes from the hub's own function or the hub's own query.
+  rows_of <- function(df, row) lapply(seq_len(nrow(df)), function(i) row(df[i, , drop = FALSE]))
+  number <- function(x) { x <- suppressWarnings(as.numeric(x)); if (length(x) == 1L && is.finite(x)) x else NULL }
+  account <- function(user) {
+    uid <- user$user_id
+    course <- hub$gradebook_course(uid)
+    # A grade the instructor requires the student to reveal stays out of the
+    # course grade until the student reveals it (in the main app).
+    imports <- q("SELECT ai.id, ai.assessment_name, ai.general_note, ai.adjustment_note, ai.gradebook_item,
+                         COALESCE(ai.require_reveal,0) AS require_reveal,
+                         av.field_key, av.field_label, av.value, av.note
+                  FROM assessment_grade_imports ai JOIN assessment_grade_values av ON av.import_id=ai.id
+                  WHERE LOWER(av.user_id)=LOWER(?) ORDER BY ai.imported_at DESC, ai.id DESC, av.field_key;", list(uid))
+    revealed_ids <- as.integer(q("SELECT import_id FROM assessment_grade_reveals WHERE LOWER(user_id)=LOWER(?);", list(uid))$import_id)
+    shown <- as.integer(imports$require_reveal) != 1L | as.integer(imports$id) %in% revealed_ids
+    hidden_items <- unique(trimws(as.character(imports$gradebook_item[!shown])))
+    grade <- hub$compute_student_grade(uid, exclude_assignments = hidden_items[!is.na(hidden_items) & nzchar(hidden_items)])
+    categories <- if (nrow(grade$cats)) lapply(seq_len(nrow(grade$cats)), function(i) {
+      items <- grade$items[grade$items$cat_idx == i & !is.na(grade$items$grade_pct), , drop = FALSE]
+      list(name = grade$cats$category[i], weight = number(grade$cats$weight[i]), average = number(grade$cats$cat_avg[i]),
+           points = number(grade$cats$contribution[i]),
+           # Items are listed under a category that counts, as in the main app.
+           items = if (isTRUE(grade$cats$weight[i] > 0)) rows_of(items, function(it)
+             list(name = it$item_name, percent = number(it$grade_pct), score = number(it$score), out_of = number(it$max_score))) else list())
+    }) else list()
+    assessments <- lapply(unique(imports$id), function(id) {
+      batch <- imports[imports$id == id, , drop = FALSE]
+      if (!shown[match(id, imports$id)]) return(list(name = batch$assessment_name[1], revealed = FALSE))
+      text <- function(x) { x <- trimws(as.character(x %||% "")); if (length(x) && !is.na(x[1]) && nzchar(x[1])) x[1] else NULL }
+      detail <- batch[!batch$field_key %in% c("final_grade", "overall_exam_note"), , drop = FALSE]
+      list(name = batch$assessment_name[1], revealed = TRUE,
+           final = number(batch$value[batch$field_key == "final_grade"][1]),
+           notes = Filter(Negate(is.null), list(text(batch$general_note[1]),
+                                                text(batch$note[batch$field_key == "overall_exam_note"][1]), text(batch$adjustment_note[1]))),
+           parts = rows_of(detail, function(d) list(label = d$field_label, points = number(d$value))))
+    })
+    jobs <- q("SELECT wr.label AS round_label, jp.job_name AS job,
+                      COALESCE(NULLIF(ja.scheduled_date,''), substr(ja.created_at,1,10)) AS job_date,
+                      ja.assigned_wage AS wage, COALESCE(ja.status,'assigned') AS assignment_status,
+                      COALESCE(ja.outcome,'') AS outcome, COALESCE(ja.tokens_awarded,0) AS tokens_awarded,
+                      COALESCE((SELECT lse.outcome FROM live_score_events lse
+                                WHERE lse.job_assignment_id=ja.id AND lse.event_kind='assignment' AND lse.committed_at IS NULL
+                                ORDER BY lse.id DESC LIMIT 1),'') AS pending_outcome
+               FROM job_assignments ja LEFT JOIN weekly_rounds wr ON wr.id=ja.round_id
+               JOIN job_posts jp ON jp.id=ja.job_post_id
+               WHERE ja.user_id=? ORDER BY ja.round_id DESC, ja.created_at DESC LIMIT 20;", list(uid))
+    ledger <- q(paste0("SELECT amount, source_type, note, created_at FROM token_ledger WHERE user_id=? AND ",
+                       hub$row_course_sql("token_ledger"), "=? ORDER BY created_at DESC LIMIT 60;"), list(uid, course))
+    list(
+      grade = list(overall = number(grade$overall), graded_weight = number(grade$graded_weight),
+                   total_weight = number(grade$total_weight), categories = categories),
+      assessments = assessments,
+      jobs = rows_of(jobs, function(job) {
+        status <- hub$assignment_history_state(job$outcome, job$assignment_status, job$pending_outcome)
+        tokens <- if (hub$norm_key(job$outcome) %in% c("complete", "tried", "missed")) sprintf("%g", as.numeric(job$tokens_awarded))
+                  else if (!is.na(job$wage) && status$code %in% c("outstanding", "pending")) sprintf("up to %g", as.numeric(job$wage)) else ""
+        list(job = job$job, when = paste(Filter(function(x) !is.na(x) && nzchar(x), c(as.character(job$round_label), as.character(job$job_date))), collapse = " · "),
+             status = status$label, open = !isTRUE(status$finalized), tokens = tokens)
+      }),
+      tokens = list(earned = number(hub$gross_participation_tokens(uid)), on_hand = number(hub$token_balance_in_course(uid)),
+                    history = rows_of(ledger, function(row) list(date = substr(as.character(row$created_at), 1, 10), type = row$source_type %||% "",
+                                                                  note = row$note %||% "", amount = number(row$amount)))))
+  }
   save_bids <- function(user, bids) {
     scope <- scope_key(user)
     round <- round_row(scope)
@@ -549,6 +614,8 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
         return(list(status = 304L, headers = list("ETag" = etag, "Cache-Control" = "no-store"), body = ""))
       return(lite_json(body, headers = list("ETag" = etag)))
     }
+    if (method == "GET" && path == "/api/account")
+      return(lite_json(hub$with_setting_context(setting_context(user), account(user)), headers = list("Cache-Control" = "no-store")))
     if (method == "POST" && path == "/api/bids") {
       body <- read_body(req)
       if (is.null(body) || !is.list(body$bids)) return(lite_json(list(error = "Bad request"), 400L))

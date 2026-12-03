@@ -77,10 +77,19 @@ Sharing the cookie requires Student Lite to be served from the same domain as
 the Shiny app. `nginx.conf` on this branch routes `/student-lite/` to the
 service for that reason.
 
+## More student pages
+
+Tabs at the top of the student page open read-only views. Each is fetched when
+opened or reloaded, never on a timer, and writes nothing.
+
+- **Grades and account** (`GET /api/account`): course grade breakdown, released
+  assessment grades, the student's jobs, token history. A grade that must be
+  revealed shows only its name until the student reveals it in the main app.
+
 ## What it does not do
 
-- For students: assignments, reveals, spending, grades, and games stay in the
-  Shiny app.
+- For students: purchases, revealing a grade, changing the display name, and
+  games stay in the Shiny app.
 - Students enrolled in more than one course see their primary course only.
 
 ## To put it in front of a class

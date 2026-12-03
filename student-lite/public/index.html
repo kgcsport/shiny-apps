@@ -60,6 +60,19 @@
   details { margin-top: .9rem; }
   summary { color: var(--muted); font-size: .9rem; cursor: pointer; padding: .3rem 0; }
   details .card { margin-top: .5rem; }
+  nav.views { display: flex; gap: .4rem; margin: .8rem 0 .2rem; overflow-x: auto; }
+  nav.views button { background: var(--card); color: var(--ink); border: 1px solid var(--line); padding: .45rem .8rem;
+                     font-weight: 500; white-space: nowrap; }
+  nav.views button[aria-current=page] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 650; }
+  table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+  th { text-align: left; color: var(--muted); font-weight: 500; font-size: .8rem; padding: .25rem .5rem .25rem 0; }
+  td { padding: .35rem .5rem .35rem 0; border-top: 1px solid var(--line); vertical-align: top; }
+  td.n, th.n { text-align: right; padding-right: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  tr.group td { font-weight: 650; }
+  tr.item td:first-child { padding-left: .9rem; color: var(--muted); }
+  .big { font-size: 1.7rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .card + .card { margin-top: .6rem; }
+  .card p { margin: .3rem 0; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -93,6 +106,12 @@
       <button class="quiet" id="logout" type="button">Sign out</button>
     </div>
 
+    <nav class="views" id="views" aria-label="Pages">
+      <button type="button" data-view="today" aria-current="page">Today</button>
+      <button type="button" data-view="account">Grades and account</button>
+    </nav>
+
+    <div id="view-today">
     <details class="help" style="margin:.2rem 0 .2rem;">
       <summary class="sub" style="cursor:pointer;">How this works</summary>
       <div class="card" style="margin-top:.4rem;font-size:.92rem;">
@@ -121,6 +140,12 @@
     <div class="status" id="status" role="status"></div>
     <p class="sub" id="bid-help" hidden>Enter the fewest points you would accept to do each job. Leave a job blank to place no bid on it.</p>
     <form id="bids-form" class="card" hidden></form>
+    </div>
+
+    <div id="view-account" hidden>
+      <p class="sub">Loaded when you open this page. <button class="quiet" type="button" data-reload="account">Reload</button></p>
+      <div id="account-body"></div>
+    </div>
   </section>
 </main>
 
@@ -135,7 +160,7 @@
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
-  var etag = null, dirty = false, timer = null, current = null;
+  var etag = null, dirty = false, timer = null, current = null, active = 'today';
 
   function api(method, path, body, extraHeaders) {
     var headers = { 'X-Requested-With': 'student-lite' };
@@ -157,7 +182,7 @@
   function show(view) {
     $('login').hidden = view !== 'login';
     $('app').hidden = view !== 'app';
-    $('bar').hidden = view !== 'app' || !current || !current.bidding.open || !current.jobs.length;
+    $('bar').hidden = view !== 'app' || active !== 'today' || !current || !current.bidding.open || !current.jobs.length;
   }
 
   function render(state) {
@@ -217,6 +242,94 @@
     show('app');
   }
 
+  // ── The other pages. Each is fetched when opened and on Reload, never on a
+  // timer, so a page left open costs the server nothing.
+  function add(parent, tag, attrs, text) { var node = el(tag, attrs, text); parent.appendChild(node); return node; }
+  function table(parent, heads, rows) {
+    var t = add(parent, 'table'), head = add(add(t, 'thead'), 'tr'), body = add(t, 'tbody');
+    heads.forEach(function (h) { add(head, 'th', h.n ? { 'class': 'n' } : {}, h.text); });
+    rows.forEach(function (row) {
+      var tr = add(body, 'tr', row.cls ? { 'class': row.cls } : {});
+      row.cells.forEach(function (cell, i) { add(tr, 'td', heads[i].n ? { 'class': 'n' } : {}, cell); });
+    });
+    return t;
+  }
+  function percent(x) { return x === null || x === undefined ? '—' : (Math.round(x * 10) / 10).toFixed(1) + '%'; }
+  function section(parent, title) { add(parent, 'h2', {}, title); return add(parent, 'div', { 'class': 'card' }); }
+
+  function renderAccount(data, box) {
+    var g = data.grade, card = section(box, 'Course grade');
+    if (g.overall === null) add(card, 'p', { 'class': 'sub' }, 'No grades on file yet.');
+    else {
+      add(card, 'div', { 'class': 'big' }, percent(g.overall));
+      add(card, 'div', { 'class': 'sub' }, g.graded_weight < g.total_weight
+        ? 'Grade so far: ' + points(g.graded_weight) + '% of the course weight is graded.' : 'Overall grade');
+    }
+    if (g.categories.length) {
+      var rows = [];
+      g.categories.forEach(function (c) {
+        rows.push({ cls: 'group', cells: [c.name, points(c.weight) + '%', percent(c.average), c.points === null ? '—' : percent(c.points)] });
+        c.items.forEach(function (it) {
+          rows.push({ cls: 'item', cells: [it.name, '', percent(it.percent),
+            it.score !== null && it.out_of !== null ? points(it.score) + ' / ' + points(it.out_of) : ''] });
+        });
+      });
+      table(card, [{ text: 'Category / assignment' }, { text: 'Weight', n: 1 }, { text: 'Score', n: 1 }, { text: 'Points', n: 1 }], rows);
+    }
+    data.assessments.forEach(function (a) {
+      var c = add(box, 'div', { 'class': 'card' });
+      add(c, 'p', {}, a.name).style.fontWeight = '650';
+      if (!a.revealed) { add(c, 'p', { 'class': 'sub' }, 'Not revealed yet. Reveal this grade in the main app when you are ready to see it.'); return; }
+      add(c, 'p', {}, a.final === null ? 'Grade not available.' : 'Final grade: ' + points(a.final));
+      a.notes.forEach(function (note) { add(c, 'p', { 'class': 'sub' }, note); });
+      if (a.parts.length) {
+        var d = add(c, 'details'); add(d, 'summary', {}, 'Score details');
+        table(d, [{ text: 'Component' }, { text: 'Points', n: 1 }], a.parts.map(function (part) {
+          return { cells: [part.label, part.points === null ? '—' : points(part.points)] }; }));
+      }
+    });
+
+    card = section(box, 'Your jobs');
+    if (!data.jobs.length) add(card, 'p', { 'class': 'sub' }, 'No assigned jobs yet.');
+    else table(card, [{ text: 'Job' }, { text: 'Status' }, { text: 'Tokens', n: 1 }], data.jobs.map(function (job) {
+      return { cells: [job.job + (job.when ? ' (' + job.when + ')' : ''), job.status, job.tokens || '—'] }; }));
+
+    card = section(box, 'Token history');
+    add(card, 'p', { 'class': 'sub' }, 'Earned ' + points(data.tokens.earned) + ' · on hand ' + points(data.tokens.on_hand));
+    if (!data.tokens.history.length) add(card, 'p', { 'class': 'sub' }, 'No transactions yet.');
+    else table(card, [{ text: 'Date' }, { text: 'What' }, { text: 'Tokens', n: 1 }], data.tokens.history.map(function (row) {
+      return { cells: [row.date, [row.type, row.note].filter(Boolean).join(': '), (row.amount >= 0 ? '+' : '') + points(row.amount)] }; }));
+  }
+
+  var pages = { account: { path: 'api/account', render: renderAccount } }, loaded = {};
+  function load(name) {
+    var box = $(name + '-body');
+    if (!loaded[name]) box.textContent = 'Loading…';
+    return api('GET', pages[name].path).then(function (res) {
+      if (res.status === 401) { show('login'); return; }
+      if (!res.ok) throw new Error('The server answered ' + res.status + '.');
+      return res.json().then(function (data) { box.textContent = ''; pages[name].render(data, box); loaded[name] = true; });
+    }).catch(function (err) { box.textContent = 'This page could not load. ' + (err && err.message ? err.message : ''); });
+  }
+  function open(name) {
+    active = name;
+    Array.prototype.forEach.call($('views').querySelectorAll('button'), function (b) {
+      var on = b.getAttribute('data-view') === name;
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+      $('view-' + b.getAttribute('data-view')).hidden = !on;
+    });
+    show('app');
+    if (pages[name]) load(name);
+  }
+  $('views').addEventListener('click', function (event) {
+    var name = event.target.getAttribute && event.target.getAttribute('data-view');
+    if (name) open(name);
+  });
+  document.addEventListener('click', function (event) {
+    var name = event.target.getAttribute && event.target.getAttribute('data-reload');
+    if (name) load(name);
+  });
+
   function refresh() {
     return api('GET', 'api/state', undefined, etag ? { 'If-None-Match': etag } : {}).then(function (res) {
       if (res.status === 304) return;
@@ -257,7 +370,11 @@
       .then(function () { $('login-btn').disabled = false; });
   });
   $('logout').addEventListener('click', function () {
-    api('POST', 'api/logout', {}).then(function () { etag = null; current = null; dirty = false; show('login'); });
+    api('POST', 'api/logout', {}).then(function () {
+      etag = null; current = null; dirty = false; loaded = {};
+      Object.keys(pages).forEach(function (name) { $(name + '-body').textContent = ''; });
+      open('today'); show('login');
+    });
   });
   $('bids-form').addEventListener('input', function () { dirty = true; $('save-msg').textContent = 'Unsaved changes'; });
   $('bids-form').addEventListener('submit', function (event) {
