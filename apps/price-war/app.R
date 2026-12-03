@@ -13,34 +13,10 @@ x <- function(sql, p=list()) if (length(p)) dbExecute(db(), sql, params=p) else 
 `%||%` <- function(a,b) if (is.null(a) || !length(a) || is.na(a[1])) b else a
 key <- function(course, section) paste0(tolower(trimws(course)), "::", tolower(trimws(section)))
 
-pair_code_counts <- function(actions) {
-  actions <- as.character(actions)
-  actions <- actions[actions %in% c("High", "Low")]
-  actions <- actions[seq_len(length(actions) - length(actions) %% 2L)]
-  codes <- if (length(actions)) paste0(substr(actions[seq(1L, length(actions), by=2L)], 1L, 1L), substr(actions[seq(2L, length(actions), by=2L)], 1L, 1L)) else character()
-  totals <- table(factor(codes, levels=c("HH", "HL", "LH", "LL")))
-  data.frame(pair=names(totals), count=as.integer(totals), stringsAsFactors=FALSE)
-}
-
-# Price War never reads or writes Bonus Pot's legacy coordination tables.
-x("CREATE TABLE IF NOT EXISTS price_war_rounds(
-  course TEXT NOT NULL, section TEXT NOT NULL, round INTEGER NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending', pd_scale REAL NOT NULL DEFAULT .1,
-  hh_a REAL NOT NULL DEFAULT 3, hh_b REAL NOT NULL DEFAULT 3,
-  hl_a REAL NOT NULL DEFAULT 0, hl_b REAL NOT NULL DEFAULT 5,
-  lh_a REAL NOT NULL DEFAULT 5, lh_b REAL NOT NULL DEFAULT 0,
-  ll_a REAL NOT NULL DEFAULT 1, ll_b REAL NOT NULL DEFAULT 1,
-  updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY(course,section,round));")
-x("CREATE TABLE IF NOT EXISTS price_war_submissions(
-  course TEXT NOT NULL, section TEXT NOT NULL, round INTEGER NOT NULL,
-  user_id TEXT NOT NULL, display_name TEXT, action TEXT NOT NULL,
-  submitted_at TEXT DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY(course,section,round,user_id));")
-x("CREATE TABLE IF NOT EXISTS price_war_payouts(
-  course TEXT NOT NULL, section TEXT NOT NULL, round INTEGER NOT NULL,
-  user_id TEXT NOT NULL, payout REAL NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY(course,section,round,user_id));")
+# The tables and the student's moves live in _shared/price_war.R, which the
+# fast student page loads too.
+source(file.path(dirname(shared), "price_war.R"))
+price_war_schema(x)
 
 shared_auth_js <- tags$script(HTML("(function() {
   Shiny.addCustomMessageHandler('set_arcade_cookie', function(msg) {
@@ -88,11 +64,7 @@ server <- function(input, output, session) {
     if(!length(hit)) return(FALSE)
     rv$course <- e$course[hit[1]]; rv$section <- e$section[hit[1]]; TRUE
   }
-  current_game_state <- function() {
-    active_row <- tryCatch(q("SELECT active_game FROM scope_arcade_state WHERE scope_key=?;",list(key(rv$course,rv$section))),error=function(e)data.frame())
-    r <- if (nzchar(rv$course) && nzchar(rv$section)) q("SELECT * FROM price_war_rounds WHERE course=? AND section=? ORDER BY round DESC LIMIT 1;",list(rv$course,rv$section)) else data.frame()
-    list(active=nrow(active_row) && identical(active_row$active_game[1],"price_war"), round=r)
-  }
+  current_game_state <- function() price_war_game_state(q, rv$course, rv$section)
   # Like Bonus Pot's olig_poll: student input depends only on game state. A
   # classmate's submission does not touch price_war_rounds and cannot reset it.
   game_poll <- reactivePoll(1500, session,
@@ -114,8 +86,7 @@ server <- function(input, output, session) {
     },
     valueFunc=function() {
       state <- current_game_state(); r <- state$round
-      actions <- if (nrow(r)) q("SELECT action FROM price_war_submissions WHERE course=? AND section=? AND round=? ORDER BY submitted_at,user_id;",list(rv$course,rv$section,r$round[1]))$action else character()
-      pair_code_counts(actions)
+      if (nrow(r)) price_war_pair_counts(q, rv$course, rv$section, r$round[1]) else pair_code_counts(character())
     }
   )
   # Keep the player's saved choice separate from the class-wide submission
@@ -124,8 +95,7 @@ server <- function(input, output, session) {
     rv$my_submission_version
     state <- game_poll(); r <- state$round
     if (!nrow(r) || !nzchar(rv$player_user)) return("")
-    saved <- q("SELECT action FROM price_war_submissions WHERE course=? AND section=? AND round=? AND user_id=? LIMIT 1;",list(rv$course,rv$section,r$round[1],rv$player_user))
-    if (nrow(saved)) as.character(saved$action[1]) else ""
+    price_war_my_choice(q, rv$course, rv$section, r$round[1], rv$player_user)
   })
   finish <- function(row) { rv$user<-row$user_id[1];rv$name<-row$display_name[1];rv$admin<-isTRUE(as.integer(row$is_admin[1])==1);rv$player_user<-rv$user;rv$player_name<-rv$name;rv$impersonating<-FALSE;e<-environments();if(nrow(e)){rv$course<-e$course[1];rv$section<-e$section[1]};rv$message<-NULL }
   observe({
@@ -151,23 +121,23 @@ req(rv$admin, !rv$impersonating,nzchar(rv$course),nzchar(rv$section))
     x("INSERT INTO price_war_rounds(course,section,round,status,pd_scale,hh_a,hh_b,hl_a,hl_b,lh_a,lh_b,ll_a,ll_b,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(course,section,round) DO UPDATE SET status=excluded.status,pd_scale=excluded.pd_scale,hh_a=excluded.hh_a,hh_b=excluded.hh_b,hl_a=excluded.hl_a,hl_b=excluded.hl_b,lh_a=excluded.lh_a,lh_b=excluded.lh_b,ll_a=excluded.ll_a,ll_b=excluded.ll_b,updated_at=CURRENT_TIMESTAMP;",as.list(c(rv$course,rv$section,as.integer(input$round),input$status,vals)))
     showNotification("Price War round saved.")
   })
+  # The moves are price_war_play() and price_war_withdraw(); these pass them
+  # the signed-in player and show the answer.
   save_player_choice <- function(action) {
     req(logged_in())
-    state <- current_game_state(); r <- state$round
-    if(!state$active || !nrow(r) || r$status[1]!="open") return()
-    x("INSERT INTO price_war_submissions(course,section,round,user_id,display_name,action,submitted_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(course,section,round,user_id) DO UPDATE SET action=excluded.action,submitted_at=CURRENT_TIMESTAMP;",list(rv$course,rv$section,r$round[1],rv$player_user,rv$player_name,action))
+    message <- price_war_play(q, x, rv$course, rv$section, rv$player_user, rv$player_name, action)
+    if (is.null(message)) return()
     rv$my_submission_version <- rv$my_submission_version + 1L
-    showNotification(paste0("You have played ", action, ". You can change or withdraw until the round closes."))
+    showNotification(message)
   }
   observeEvent(input$play_high, save_player_choice("High"))
   observeEvent(input$play_low, save_player_choice("Low"))
   observeEvent(input$withdraw, {
     req(logged_in())
-    state <- current_game_state(); r <- state$round
-    if(!state$active || !nrow(r) || r$status[1]!="open") return()
-    removed <- x("DELETE FROM price_war_submissions WHERE course=? AND section=? AND round=? AND user_id=?;",list(rv$course,rv$section,r$round[1],rv$player_user))
+    message <- price_war_withdraw(q, x, rv$course, rv$section, rv$player_user)
+    if (is.null(message)) return()
     rv$my_submission_version <- rv$my_submission_version + 1L
-    showNotification(if (removed) "Your choice has been withdrawn." else "You have not yet played.")
+    showNotification(message)
   })
   observeEvent(input$payout, {
     req(rv$admin, !rv$impersonating)

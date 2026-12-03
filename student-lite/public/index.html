@@ -443,15 +443,35 @@
 
   function renderGames(data, box) {
     function entry(card, item, live) {
-      var p = add(card, 'p'); add(p, 'strong', {}, item.label);
-      if (live) add(p, 'span', { 'class': 'status open' }, ' Live now');
+      add(add(card, 'p'), 'strong', {}, item.label);
       add(card, 'p', { 'class': 'sub' }, item.desc);
       if (item.url) add(add(card, 'p'), 'a', { href: item.url, target: '_blank', rel: 'noopener' }, live ? 'Play now' : 'Open');
       else add(card, 'p', { 'class': 'sub' }, 'Opens when your instructor starts it.');
     }
+    function priceWar(card, pw) {
+      add(add(card, 'p'), 'strong', {}, 'Price War');
+      if (!pw.round) { add(card, 'p', { 'class': 'sub' }, 'Your instructor has not set up a round yet.'); return; }
+      add(card, 'p', {}, 'Round ' + pw.round + ' · ' + pw.status.toUpperCase());
+      add(card, 'p', {}, pw.mine ? 'You have played ' + pw.mine + '.' : 'You have not yet played.');
+      if (pw.open) {
+        add(card, 'p', { 'class': 'sub' }, 'Choose, change, or withdraw your price. Your choice is paired with another student after the round closes.');
+        var row = add(card, 'p');
+        [['High', 'High'], ['Low', 'Low'], ['withdraw', 'Withdraw']].forEach(function (move) {
+          var b = add(row, 'button', { type: 'button', 'class': move[0] === 'withdraw' ? 'quiet' : '' }, move[1]);
+          if (move[0] === pw.mine) b.setAttribute('aria-pressed', 'true');
+          b.addEventListener('click', function () { b.disabled = true; act('api/price-war', { action: move[0] }, 'games'); });
+          row.appendChild(document.createTextNode(' '));
+        });
+      } else add(card, 'p', { 'class': 'sub' }, 'Choices are no longer being accepted.');
+      if (pw.counts) {
+        add(card, 'p', { 'class': 'revealed-head' }, 'Round ' + pw.round + ' pair counts');
+        add(card, 'p', { 'class': 'sub' }, 'The first choice in each label is Player A; the second is Player B.');
+        table(card, [{ text: 'Pair' }, { text: 'Count', n: 1 }], pw.counts.map(function (c) { return { cells: [c.pair, String(c.count)] }; }));
+      } else add(card, 'p', { 'class': 'sub' }, 'Choices and pair counts are sealed until the instructor reveals the round.');
+    }
     var now = data.games.filter(function (g) { return g.live; });
     var card = section(box, 'Live now');
-    if (now.length) now.forEach(function (g) { entry(card, g, true); });
+    if (now.length) now.forEach(function (g) { if (g.here && data.price_war) priceWar(card, data.price_war); else entry(card, g, true); });
     else add(card, 'p', { 'class': 'sub' }, 'No game is running for your class.');
     card = section(box, 'Games');
     data.games.filter(function (g) { return !g.live; }).forEach(function (g) { entry(card, g, false); });

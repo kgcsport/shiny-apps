@@ -428,6 +428,25 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
                else hub$extension_refund(user$user_id, user$display_name, body$id)
     list(ok = identical(outcome$type, "message"), message = outcome$message)
   }
+  # Price War, played here: the round, this student's own choice, and the pair
+  # counts once the instructor reveals them. Nobody else's choice is sent.
+  price_war <- function(user) {
+    course <- text_or(user$course, ""); section <- text_or(user$section, "")
+    r <- hub$price_war_game_state(q, course, section)$round
+    if (!nrow(r)) return(list(round = NULL))
+    status <- as.character(r$status[1])
+    counts <- if (identical(status, "revealed")) hub$price_war_pair_counts(q, course, section, r$round[1])
+    list(round = as.integer(r$round[1]), status = status, open = identical(status, "open"),
+         mine = hub$price_war_my_choice(q, course, section, r$round[1], user$user_id),
+         counts = if (!is.null(counts)) rows_of(counts, function(row) list(pair = row$pair, count = as.integer(row$count))))
+  }
+  price_war_move <- function(user, action) {
+    course <- text_or(user$course, ""); section <- text_or(user$section, "")
+    action <- if (is.character(action) && length(action) == 1L) action else ""
+    message <- if (identical(action, "withdraw")) hub$price_war_withdraw(q, hub$db_exec, course, section, user$user_id)
+               else hub$price_war_play(q, hub$db_exec, course, section, user$user_id, user$display_name, action)
+    list(ok = !is.null(message), message = message %||% "Choices are not being accepted right now.")
+  }
   # Games: the hub's catalog, which game the instructor has started for this
   # class, and where to open each. The games themselves are separate apps.
   games <- function(user) {
@@ -435,9 +454,11 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     live <- if (nrow(state)) text_or(state$active_game[1], "") else ""
     class_query <- paste0("?course=", utils::URLencode(text_or(user$course, ""), reserved = TRUE),
                           "&section=", utils::URLencode(text_or(user$section, ""), reserved = TRUE))
-    list(live = live,
+    list(live = live, price_war = if (identical(live, "price_war")) price_war(user),
          games = lapply(hub$GAMES, function(g) {
            is_live <- identical(g$id, live)
+           # Price War is played on this page while it is live.
+           if (is_live && identical(g$id, "price_war")) return(list(id = g$id, label = g$label, desc = g$desc, live = TRUE, here = TRUE))
            # A game shown inside the main app opens there, for this class, while it is live.
            url <- if (is.null(g$url)) "/class-job-market/" else if (is_live && isTRUE(g$embedded)) paste0(g$url, class_query) else g$url
            list(id = g$id, label = g$label, desc = g$desc, live = is_live,
@@ -909,6 +930,11 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
       return(lite_json(list(ok = isTRUE(saved$ok), message = saved$message, name = saved$name), if (isTRUE(saved$ok)) 200L else 409L))
     }
     if (method == "GET" && path == "/api/games") return(lite_json(games(user)))
+    if (method == "POST" && path == "/api/price-war") {
+      body <- read_body(req)
+      result <- c(price_war_move(user, body$action), list(games = games(user)))
+      return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
+    }
     if (method == "GET" && path == "/api/questions")
       return(lite_json(hub$with_setting_context(setting_context(user), questions(user))))
     if (method == "POST" && path == "/api/bids") {

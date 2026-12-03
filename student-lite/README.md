@@ -104,7 +104,9 @@ settles at about 174 MB and stays flat over 4,000 requests.
 
 - **Games** (`GET /api/games`): the game catalog, the game the instructor has
   started for the class (shown within a second), and links. The games
-  themselves are still separate Shiny apps.
+  themselves are still separate Shiny apps, except Price War, which is played
+  on this page while it is live (`POST /api/price-war`; rules in
+  `apps/_shared/price_war.R`, shared with the Price War app).
 - **Exam questions** (`GET /api/questions`): each exam's fund and the questions
   the class has revealed, with their tables or graphs. A question's text is
   sent only once revealed; answers and rubrics are never sent.

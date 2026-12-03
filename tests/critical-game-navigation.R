@@ -24,6 +24,9 @@ missing_hub <- required_hub[!vapply(required_hub, grepl, logical(1), x=hub, fixe
 if (length(missing_hub)) stop("Games navigation is missing: ", paste(missing_hub, collapse=", "))
 if (grepl('list(id = "prisoners_dilemma"', hub, fixed=TRUE)) stop("Price War must replace the duplicate Prisoner's Dilemma catalog entry.")
 
+# The tables live in the file the Price War app and the fast page share.
+price <- paste(price, paste(readLines(file.path(app_root, "_shared", "price_war.R"), warn=FALSE), collapse="\n"), sep="\n")
+if (!grepl('source(file.path(dirname(shared), "price_war.R"))', price, fixed=TRUE)) stop("Price War must load its shared rules.")
 for (needle in c("CREATE TABLE IF NOT EXISTS price_war_rounds", "CREATE TABLE IF NOT EXISTS price_war_submissions", "CREATE TABLE IF NOT EXISTS price_war_payouts", "PRIMARY KEY(course,section,round)", "price_war_payout")) {
   if (!grepl(needle, price, fixed=TRUE)) stop("Price War standalone persistence is missing: ", needle)
 }

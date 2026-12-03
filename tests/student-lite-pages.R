@@ -464,6 +464,34 @@ stopifnot(identical(started$live, "club-insurance-game"), isTRUE(by_id(started, 
           grepl("^/club-insurance-game/\\?course=.+&section=.+", by_id(started, "club-insurance-game")$url))
 run("UPDATE scope_arcade_state SET active_game='voting_lab' WHERE scope_key=?;", list(scope_key))
 stopifnot(identical(by_id(get("/api/games", "ben@test.edu")$json, "voting_lab")$url, "/class-job-market/"))
+# Price War is played on the fast page while it is live: one choice per
+# student per round, changeable while the round is open, sealed until revealed.
+move <- function(action, uid = "ben@test.edu") post("/api/price-war", list(action = action), uid)
+choices <- function() hub$db_query("SELECT user_id, action FROM price_war_submissions ORDER BY user_id;")
+pw <- function(uid = "ben@test.edu") get("/api/games", uid)$json$price_war
+stopifnot(is.null(pw()), move("High")$status == 409L, nrow(choices()) == 0L)            # not the live game
+run("UPDATE scope_arcade_state SET active_game='price_war' WHERE scope_key=?;", list(scope_key))
+stopifnot(is.null(pw()$round), move("High")$status == 409L)                             # no round yet
+run("INSERT INTO price_war_rounds(course,section,round,status) VALUES('ECON 101','01',1,'pending');")
+stopifnot(pw()$round == 1L, !isTRUE(pw()$open), move("High")$status == 409L, nrow(choices()) == 0L)
+run("UPDATE price_war_rounds SET status='open';")
+played <- move("High")
+stopifnot(move("High", NULL)$status == 401L, move("Sideways")$status == 409L, move(list("High", "Low"))$status == 409L,
+          played$status == 200L, grepl("You have played High.", played$json$message, fixed = TRUE),
+          identical(played$json$games$price_war$mine, "High"), isTRUE(by_id(played$json$games, "price_war")$here),
+          identical(pw("ana@test.edu")$mine, ""), is.null(pw()$counts),                 # hers is her own; counts sealed
+          move("Low")$status == 200L, move("Low", "ana@test.edu")$status == 200L,
+          identical(choices()$action, c("Low", "Low")), nrow(choices()) == 2L)
+gone <- move("withdraw", "ana@test.edu")
+stopifnot(identical(gone$json$message, "Your choice has been withdrawn."), identical(choices()$user_id, "ben@test.edu"),
+          identical(move("withdraw", "ana@test.edu")$json$message, "You have not yet played."), move("High", "ana@test.edu")$status == 200L)
+run("UPDATE price_war_rounds SET status='closed';")
+stopifnot(move("High")$status == 409L, move("withdraw")$status == 409L, identical(choices()$action, c("High", "Low")), is.null(pw()$counts))
+run("UPDATE price_war_rounds SET status='revealed';")
+shown <- pw()$counts
+stopifnot(identical(names_of(shown, "pair"), c("HH", "HL", "LH", "LL")), sum(vapply(shown, function(c) c$count, numeric(1))) == 1L,
+          !grepl("ana@test.edu", get("/api/games", "ben@test.edu")$body, fixed = TRUE))
+run("DELETE FROM price_war_rounds;"); run("DELETE FROM price_war_submissions;")
 run("DELETE FROM scope_arcade_state;")
 
 # ── Display name: the hub's set_display_name() ─────────────────────────────
@@ -486,7 +514,7 @@ stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account",
           lengths(regmatches(html, gregexpr("setInterval", html, fixed = TRUE))) == 1L,
           grepl("$('app').hidden || (active !== 'today' && !fund && !games) || asking) return;", html, fixed = TRUE),
           grepl("var fund = active === 'questions' && liveFund, games = active === 'games';", html, fixed = TRUE),
-          grepl('data-view="games"', html, fixed = TRUE), grepl("api/games", html, fixed = TRUE),
+          grepl('data-view="games"', html, fixed = TRUE), grepl("api/games", html, fixed = TRUE), grepl("api/price-war", html, fixed = TRUE),
           grepl('data-view="questions"', html, fixed = TRUE), grepl("api/insurance", html, fixed = TRUE), grepl("api/name", html, fixed = TRUE),
           grepl("api/extension-quote", html, fixed = TRUE), grepl("act('api/extension', ask, 'prices')", html, fixed = TRUE), grepl("api/extension-refund", html, fixed = TRUE),
           grepl("api/reweight-quote", html, fixed = TRUE), grepl("act('api/reweight', ask, 'prices')", html, fixed = TRUE),

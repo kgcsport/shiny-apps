@@ -772,6 +772,9 @@ repair_correction_extension_targets <- function() {
 repair_correction_extension_targets()
 
 source(file.path(dirname(shared_sqlite), "assignment_extensions.R"), local = TRUE)
+# Price War's tables and student moves, so the fast student page can play it.
+source(file.path(dirname(shared_sqlite), "price_war.R"), local = TRUE)
+price_war_schema(db_exec)
 extension_refund_claim <- function(purchase_id, user_id = NULL,
                                    eligible_statuses = c("not_refunded")) {
   eligible_statuses <- unique(as.character(eligible_statuses))
