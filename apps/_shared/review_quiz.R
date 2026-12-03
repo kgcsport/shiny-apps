@@ -207,6 +207,16 @@ review_quiz_scores <- function(query, questions, skip = integer(0)) {
   players
 }
 
+# The question whose answer is still hidden in a live review: the instructor's
+# current question until it is revealed. Scores leave it out, so nobody can
+# switch answers and watch their score to find the right one. None when the
+# quiz is self-paced, where each answer is shown as soon as it is given.
+review_quiz_hidden_question <- function(query, questions) {
+  state <- review_quiz_state(query)
+  if (isTRUE(as.logical(state$self_paced[1])) || isTRUE(as.logical(state$revealed[1]))) return(integer(0))
+  questions[[review_quiz_question_number(list(current_q = state$current_q[1], self_paced = 0), length(questions))]]$num
+}
+
 # Which question a student is on: the instructor's in a live review, their own
 # place when the quiz is self-paced.
 review_quiz_question_number <- function(state, n_questions, my_q = 1L) {
@@ -264,7 +274,7 @@ review_quiz_student_view <- function(query, uid, my_q = 1L) {
   # What the room sees is about the instructor's question, as on the Leaderboard tab.
   room_q <- questions[[review_quiz_question_number(list(current_q = state$current_q[1], self_paced = 0), length(questions))]]
   room <- query("SELECT answer, COUNT(*) AS n FROM quiz_responses WHERE q_num=? GROUP BY answer;", list(room_q$num))
-  scores <- review_quiz_scores(query, questions, skip = if (!self_paced && !class_revealed) room_q$num else integer(0))
+  scores <- review_quiz_scores(query, questions, skip = review_quiz_hidden_question(query, questions))
   alias <- query("SELECT alias FROM quiz_aliases WHERE user_id=?;", list(uid))
   list(n = length(questions), number = qnum, self_paced = self_paced, topic = q$topic, text = q$text, options = as.list(q$opts),
        mine = mine, shown = shown,

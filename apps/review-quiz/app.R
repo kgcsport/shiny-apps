@@ -148,7 +148,10 @@ lookup_shared_session <- function(token, query = db_query) {
   )
 }
 
-get_scores <- function(questions = load_questions()) review_quiz_scores(db_query, questions)
+# Leaderboard scores. The question still open in a live review is left out
+# until the instructor reveals it.
+get_scores <- function(questions = load_questions())
+  review_quiz_scores(db_query, questions, skip = review_quiz_hidden_question(db_query, questions))
 
 # The leaderboard may use a student-chosen alias. Token records use the roster
 # display name instead, so the course wallet remains auditable.

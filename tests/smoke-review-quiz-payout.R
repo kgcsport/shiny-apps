@@ -83,6 +83,7 @@ stopifnot(inherits(second_release, "error"),
 # The app's answer button, name box and leaderboard go through the shared
 # rules (apps/_shared/review_quiz.R): an answer can be switched until the
 # reveal and not after it.
+quiz_env$db_exec("UPDATE quiz_state SET current_q=1, revealed=1, self_paced=0 WHERE id=1;")
 stopifnot(identical(quiz_env$get_scores()$score, c(2L, 0L)), identical(quiz_env$get_scores()$user_id, c("ada", "bert")))
 quiz_env$db_exec("UPDATE quiz_state SET current_q=1, revealed=0, self_paced=0 WHERE id=1;")
 as_bert <- function(...) shiny::testServer(quiz_env$server, {
@@ -90,13 +91,17 @@ as_bert <- function(...) shiny::testServer(quiz_env$server, {
   do.call(session$setInputs, list(...)); session$flushReact()
 })
 bert_q1 <- function() quiz_env$db_query("SELECT answer FROM quiz_responses WHERE user_id='bert' AND q_num=1;")$answer
+# While question 1 is open its answers are not scored; ada's question 2 still is.
+stopifnot(identical(quiz_env$get_scores()$score[quiz_env$get_scores()$user_id == "ada"], 1L))
 as_bert(submit_ans = "A")
-stopifnot(identical(bert_q1(), "A"))
+stopifnot(identical(bert_q1(), "A"), identical(quiz_env$get_scores()$score[quiz_env$get_scores()$user_id == "bert"], 0L))
 as_bert(submit_ans = "Z")
 stopifnot(identical(bert_q1(), "A"))
 quiz_env$db_exec("UPDATE quiz_state SET revealed=1 WHERE id=1;")
 as_bert(submit_ans = "D")
 stopifnot(identical(bert_q1(), "A"))
+# Revealed: bert's correct answer to question 1 now counts.
+stopifnot(identical(quiz_env$get_scores()$score[quiz_env$get_scores()$user_id == "bert"], 1L))
 as_bert(alias_input = "  Bertie ", save_alias_btn = 1L)
 stopifnot(identical(quiz_env$db_query("SELECT alias FROM quiz_aliases WHERE user_id='bert';")$alias, "Bertie"),
           "Bertie" %in% quiz_env$get_scores()$display_name)
