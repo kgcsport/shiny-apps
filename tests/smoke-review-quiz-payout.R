@@ -80,5 +80,26 @@ second_release <- tryCatch({
 stopifnot(inherits(second_release, "error"),
           grepl("already been released", conditionMessage(second_release), fixed = TRUE))
 
+# The app's answer button, name box and leaderboard go through the shared
+# rules (apps/_shared/review_quiz.R): an answer can be switched until the
+# reveal and not after it.
+stopifnot(identical(quiz_env$get_scores()$score, c(2L, 0L)), identical(quiz_env$get_scores()$user_id, c("ada", "bert")))
+quiz_env$db_exec("UPDATE quiz_state SET current_q=1, revealed=0, self_paced=0 WHERE id=1;")
+as_bert <- function(...) shiny::testServer(quiz_env$server, {
+  rv$authed <- TRUE; rv$user_id <- "bert"; rv$name <- "Bert"
+  do.call(session$setInputs, list(...)); session$flushReact()
+})
+bert_q1 <- function() quiz_env$db_query("SELECT answer FROM quiz_responses WHERE user_id='bert' AND q_num=1;")$answer
+as_bert(submit_ans = "A")
+stopifnot(identical(bert_q1(), "A"))
+as_bert(submit_ans = "Z")
+stopifnot(identical(bert_q1(), "A"))
+quiz_env$db_exec("UPDATE quiz_state SET revealed=1 WHERE id=1;")
+as_bert(submit_ans = "D")
+stopifnot(identical(bert_q1(), "A"))
+as_bert(alias_input = "  Bertie ", save_alias_btn = 1L)
+stopifnot(identical(quiz_env$db_query("SELECT alias FROM quiz_aliases WHERE user_id='bert';")$alias, "Bertie"),
+          "Bertie" %in% quiz_env$get_scores()$display_name)
+
 if (!is.null(quiz_env$conn) && DBI::dbIsValid(quiz_env$conn)) DBI::dbDisconnect(quiz_env$conn)
 cat("review-quiz payout smoke test passed\n")

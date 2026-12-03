@@ -48,7 +48,8 @@ ledger("ana@test.edu", 5, 1, "Recap pay"); ledger("ana@test.edu", -2, 0, "Extens
 app <- lite_new_app(hub)
 get <- function(path, uid = NULL) {
   cookie <- if (is.null(uid)) "" else { token <- hub$make_token(); hub$store_token(token, uid); paste0("arcade_token=", token) }
-  res <- app$call(list(REQUEST_METHOD = "GET", PATH_INFO = path, HTTP_COOKIE = cookie, rook.input = list(read = function() raw(0))))
+  res <- app$call(list(REQUEST_METHOD = "GET", PATH_INFO = sub("\\?.*$", "", path), QUERY_STRING = if (grepl("?", path, fixed = TRUE)) sub("^[^?]*", "", path) else "",
+                       HTTP_COOKIE = cookie, rook.input = list(read = function() raw(0))))
   res$json <- if (grepl("json", res$headers[["Content-Type"]] %||% "")) jsonlite::fromJSON(as.character(res$body), simplifyVector = FALSE)
   res
 }
@@ -455,7 +456,7 @@ labels <- names_of(quiet$games, "label")
 by_id <- function(json, id) Filter(function(g) identical(g$id, id), json$games)[[1]]
 stopifnot(get("/api/games")$status == 401L, identical(quiet$live, ""), identical(labels, vapply(hub$GAMES, `[[`, character(1), "label")),
           identical(names_of(quiet$demos, "label"), vapply(hub$DEMOS, `[[`, character(1), "label")),
-          identical(by_id(quiet, "review-quiz")$url, "/review-quiz/"),       # playable any time
+          identical(by_id(quiet, "review-quiz")$view, "quiz"), identical(by_id(quiet, "bonus_pot")$url, "/bonus-pot/"),   # playable any time
           is.null(by_id(quiet, "club-insurance-game")$url), is.null(by_id(quiet, "voting_lab")$url))   # only when started
 run("INSERT INTO scope_arcade_state(scope_key,active_game,updated_at) VALUES(?,?,CURRENT_TIMESTAMP);", list(scope_key, "club-insurance-game"))
 run("INSERT INTO scope_arcade_state(scope_key,active_game,updated_at) VALUES('other course::09','price_war',CURRENT_TIMESTAMP);")
@@ -494,6 +495,57 @@ stopifnot(identical(names_of(shown, "pair"), c("HH", "HL", "LH", "LL")), sum(vap
 run("DELETE FROM price_war_rounds;"); run("DELETE FROM price_war_submissions;")
 run("DELETE FROM scope_arcade_state;")
 
+# ── Review Quiz: the shared rules in apps/_shared/review_quiz.R ────────────
+run("DELETE FROM quiz_responses;"); run("DELETE FROM quiz_aliases;"); run("DELETE FROM quiz_questions;")
+run("INSERT INTO quiz_questions(q_num,topic,text,opt_a,opt_b,opt_c,opt_d,correct,explain) VALUES
+     (1,'Taxes','Who bears the tax?','Buyers','Sellers','Both','Neither','C','SECRET-WHY-1'),
+     (2,'Goods','Which is rival?','Radio','Bread','Defense','Fireworks','B','SECRET-WHY-2');")
+run("UPDATE quiz_state SET current_q=1, revealed=0, self_paced=0 WHERE id=1;")
+quiz <- function(uid = "ben@test.edu", q = NULL) get(paste0("/api/quiz", if (!is.null(q)) paste0("?q=", q)), uid)
+pick <- function(letter, uid = "ben@test.edu", q = NULL) post("/api/quiz-answer", list(answer = letter, q = q), uid)
+answers <- function() hub$db_query("SELECT user_id, q_num, answer FROM quiz_responses ORDER BY user_id, q_num;")
+sealed <- quiz()
+stopifnot(get("/api/quiz")$status == 401L, pick("A", NULL)$status == 401L, sealed$status == 200L,
+          sealed$json$n == 2L, sealed$json$number == 1L, identical(sealed$json$text, "Who bears the tax?"), identical(sealed$json$options$C, "Both"),
+          # Before the reveal: no answer key, no explanation, no spread, for either question.
+          !isTRUE(sealed$json$shown), is.null(sealed$json$correct), is.null(sealed$json$explain), is.null(sealed$json$room$counts),
+          !grepl("SECRET-WHY", sealed$body, fixed = TRUE), !grepl("correct\":\"", sealed$body),
+          # A live review is on the instructor's question whatever the student asks for.
+          quiz(q = 2)$status == 200L, identical(quiz(q = 2)$json$number, 1L),
+          pick("E")$status == 409L, pick(list("A", "B"))$status == 409L, nrow(answers()) == 0L)
+first <- pick("A"); pick("C", "ana@test.edu")
+stopifnot(first$status == 200L, identical(first$json$quiz$mine, "A"), quiz()$json$room$answered == 2L, !grepl("SECRET-WHY", first$body, fixed = TRUE),
+          # Scores leave out the question still open, so switching answers reveals nothing.
+          first$json$quiz$my_score == 0L, quiz("ana@test.edu")$json$my_score == 0L,
+          pick("C", q = 2)$status == 200L, identical(answers()$q_num, c(1L, 1L)),            # a live answer goes to the live question
+          identical(answers()$answer[answers()$user_id == "ben@test.edu"], "C"))             # and can be switched
+pick("B")
+run("UPDATE quiz_state SET revealed=1 WHERE id=1;")
+open <- quiz()
+stopifnot(isTRUE(open$json$shown), identical(open$json$correct, "C"), identical(open$json$explain, "SECRET-WHY-1"), identical(open$json$mine, "B"),
+          !grepl("SECRET-WHY-2", open$body, fixed = TRUE),
+          identical(vapply(open$json$room$counts, function(c) c$n, numeric(1)), c(0, 1, 1, 0)), isTRUE(open$json$room$counts[[3]]$correct),
+          open$json$my_score == 0L, quiz("ana@test.edu")$json$my_score == 1L, identical(open$json$leaderboard[[1]]$score, 1L),
+          identical(pick("C")$json$message, "Answer already revealed \u2014 too late!"), identical(answers()$answer[answers()$user_id == "ben@test.edu"], "B"))
+# The leaderboard matches the Review Quiz app's own scoring.
+stopifnot(identical(hub$review_quiz_scores(hub$db_query, hub$review_quiz_questions(hub$db_query))$score, c(1L, 0L)))
+# Self-paced: each student is on their own question, and an answer is final once given.
+run("UPDATE quiz_state SET self_paced=1, revealed=0 WHERE id=1;")
+own <- quiz(q = 2)
+stopifnot(identical(own$json$number, 2L), isTRUE(own$json$self_paced), !isTRUE(own$json$shown), !grepl("SECRET-WHY", own$body, fixed = TRUE),
+          identical(quiz(q = 99)$json$number, 2L), isTRUE(quiz(q = 1)$json$shown))                    # she answered question 1 already
+done <- pick("B", q = 2)
+stopifnot(done$status == 200L, isTRUE(done$json$quiz$shown), identical(done$json$quiz$correct, "B"), identical(done$json$quiz$explain, "SECRET-WHY-2"),
+          pick("A", q = 2)$status == 409L, identical(answers()$answer[answers()$user_id == "ben@test.edu" & answers()$q_num == 2L], "B"))
+# The leaderboard name.
+named <- post("/api/quiz-name", list(name = "  Benny  "), "ben@test.edu")
+stopifnot(post("/api/quiz-name", list(name = " "), "ben@test.edu")$status == 409L, named$status == 200L, identical(named$json$quiz$alias, "Benny"),
+          "Benny" %in% names_of(named$json$quiz$leaderboard), sum(vapply(named$json$quiz$leaderboard, function(r) isTRUE(r$me), logical(1))) == 1L)
+# No uploaded questions: the built-in ones, as in the Review Quiz app.
+run("DELETE FROM quiz_questions;"); run("DELETE FROM quiz_responses;"); run("UPDATE quiz_state SET self_paced=0, revealed=0, current_q=1 WHERE id=1;")
+stopifnot(quiz()$json$n == length(hub$QUESTIONS_DEFAULT), identical(quiz()$json$text, hub$QUESTIONS_DEFAULT[[1]]$text),
+          isTRUE(by_id(get("/api/games", "ben@test.edu")$json, "review-quiz")$view == "quiz"))
+
 # ── Display name: the hub's set_display_name() ─────────────────────────────
 stopifnot(post("/api/name", list(name = "X"))$status == 401L, post("/api/name", list(name = "   "), "ana@test.edu")$status == 409L,
           post("/api/name", list(name = list("a", "b")), "ana@test.edu")$status == 409L)
@@ -513,7 +565,8 @@ stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account",
           # each second it asks the cheap question, not for the page's state.
           lengths(regmatches(html, gregexpr("setInterval", html, fixed = TRUE))) == 1L,
           grepl("$('app').hidden || (active !== 'today' && !fund && !games) || asking) return;", html, fixed = TRUE),
-          grepl("var fund = active === 'questions' && liveFund, games = active === 'games';", html, fixed = TRUE),
+          grepl("var fund = active === 'questions' && liveFund, games = active === 'games' || active === 'quiz';", html, fixed = TRUE),
+          grepl('data-view="quiz"', html, fixed = TRUE), grepl("api/quiz-answer", html, fixed = TRUE), grepl("api/quiz-name", html, fixed = TRUE),
           grepl('data-view="games"', html, fixed = TRUE), grepl("api/games", html, fixed = TRUE), grepl("api/price-war", html, fixed = TRUE),
           grepl('data-view="questions"', html, fixed = TRUE), grepl("api/insurance", html, fixed = TRUE), grepl("api/name", html, fixed = TRUE),
           grepl("api/extension-quote", html, fixed = TRUE), grepl("act('api/extension', ask, 'prices')", html, fixed = TRUE), grepl("api/extension-refund", html, fixed = TRUE),

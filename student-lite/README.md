@@ -107,6 +107,11 @@ settles at about 174 MB and stays flat over 4,000 requests.
   themselves are still separate Shiny apps, except Price War, which is played
   on this page while it is live (`POST /api/price-war`; rules in
   `apps/_shared/price_war.R`, shared with the Price War app).
+- **Quiz** (`GET /api/quiz`, `POST /api/quiz-answer`, `POST /api/quiz-name`):
+  Review Quiz for students. It follows the instructor's question and reveal
+  within a second. The answer key is sent only once the answer is shown. The
+  instructor still runs the quiz from the Review Quiz app's Admin tab. Rules in
+  `apps/_shared/review_quiz.R`, shared with that app.
 - **Exam questions** (`GET /api/questions`): each exam's fund and the questions
   the class has revealed, with their tables or graphs. A question's text is
   sent only once revealed; answers and rubrics are never sent.

@@ -775,6 +775,9 @@ source(file.path(dirname(shared_sqlite), "assignment_extensions.R"), local = TRU
 # Price War's tables and student moves, so the fast student page can play it.
 source(file.path(dirname(shared_sqlite), "price_war.R"), local = TRUE)
 price_war_schema(db_exec)
+# Review Quiz's questions, tables, scoring and student moves, for the same reason.
+source(file.path(dirname(shared_sqlite), "review_quiz.R"), local = TRUE)
+review_quiz_schema(db_exec)
 extension_refund_claim <- function(purchase_id, user_id = NULL,
                                    eligible_statuses = c("not_refunded")) {
   eligible_statuses <- unique(as.character(eligible_statuses))

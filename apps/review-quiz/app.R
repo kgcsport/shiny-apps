@@ -34,89 +34,10 @@ source(file.path(dirname(shared_sqlite), "demo_login.R"))
 `%||%` <- function(a, b) if (!is.null(a) && !is.na(a) && nzchar(as.character(a))) a else b
 logf   <- function(...) cat(format(Sys.time()), "-", paste(...), "\n", file = stderr())
 
-# ── Built-in questions (fallback when no CSV has been uploaded) ───────────────
-QUESTIONS_DEFAULT <- list(
-  list(
-    num     = 1L,
-    topic   = "GDP Components",
-    text    = "A U.S. firm licenses software to a German company. Which GDP component does this enter?",
-    opts    = c(A = "C — Consumption",
-                B = "I — Investment",
-                C = "G — Government spending",
-                D = "NX — Net Exports"),
-    correct = "D",
-    explain = "A foreign buyer purchases a domestically produced service → U.S. export → NX."
-  ),
-  list(
-    num     = 2L,
-    topic   = "Real vs. Nominal GDP",
-    text    = "Nominal GDP: $400B → $440B. GDP deflator: 100 → 110. Real GDP growth was:",
-    opts    = c(A = "10%", B = "5%", C = "0%", D = "−10%"),
-    correct = "C",
-    explain = "Real GDP = $440B / 1.10 = $400B — same as the prior year. All of the nominal gain was inflation."
-  ),
-  list(
-    num     = 3L,
-    topic   = "Solow Model",
-    text    = "In the Solow model a higher savings rate permanently raises:",
-    opts    = c(A = "The long-run growth rate of output",
-                B = "The steady-state level of output per worker",
-                C = "Both the growth rate and the level",
-                D = "Neither — savings rate has no long-run effect"),
-    correct = "B",
-    explain = "Higher s raises steady-state k* and y* (a level effect), but the long-run growth rate is pinned by technology — same for all savings rates."
-  ),
-  list(
-    num     = 4L,
-    topic   = "Rule of 70 / CAGR",
-    text    = "Real GDP per capita grew from $8,000 to $16,000 over 20 years. Using the Rule of 70, what annual growth rate does this imply?",
-    opts    = c(A = "1.75%", B = "2.5%", C = "3.5%", D = "5%"),
-    correct = "C",
-    explain = "GDP doubled in 20 years → g ≈ 70/20 = 3.5%. CAGR formula confirms: (16/8)^(1/20) − 1 = 2^0.05 − 1 ≈ 3.5%."
-  ),
-  list(
-    num     = 5L,
-    topic   = "Business Cycle Phases",
-    text    = "GDP has been rising for several quarters and growth this quarter is approximately zero — the economy is about to turn downward. This turning point is called a:",
-    opts    = c(A = "Trough — the end of recession",
-                B = "Recession — output is falling",
-                C = "Expansion — output is rising",
-                D = "Peak — the end of expansion where g ≈ 0"),
-    correct = "D",
-    explain = "Peak = end of expansion (g ≈ 0, about to fall). Trough = end of recession (g ≈ 0, about to rise). Expansion = rising output; contraction/recession = falling output."
-  ),
-  list(
-    num     = 6L,
-    topic   = "Keynesian Multiplier",
-    text    = "MPC = 0.80. Congress raises spending by $150 billion. By how much does GDP change?",
-    opts    = c(A = "$150 billion", B = "$450 billion",
-                C = "$600 billion", D = "$750 billion"),
-    correct = "D",
-    explain = "Multiplier = 1/(1−0.8) = 5.  ΔGDP = 5 × $150B = $750B."
-  ),
-  list(
-    num     = 7L,
-    topic   = "Fiscal Policy",
-    text    = "A state cuts spending during a recession to balance its budget. This is:",
-    opts    = c(A = "Counter-cyclical — it stabilizes the economy",
-                B = "Pro-cyclical — it amplifies the downturn",
-                C = "Neutral — spending and taxes move together",
-                D = "An automatic stabilizer"),
-    correct = "B",
-    explain = "Pro-cyclical: cutting spending during a contraction reduces AD further and deepens the recession."
-  ),
-  list(
-    num     = 8L,
-    topic   = "Quantity Theory of Money",
-    text    = "The money supply M doubles. V and Y remain fixed. The price level P:",
-    opts    = c(A = "Stays the same",
-                B = "Rises by 50%",
-                C = "Doubles",
-                D = "Quadruples"),
-    correct = "C",
-    explain = "MV = PY → doubling M with V, Y fixed means P must double. Quantity theory: money growth → proportional inflation."
-  )
-)
+# The built-in questions, the quiz tables, question loading, scoring and the
+# student's moves live in _shared/review_quiz.R, which the fast student page
+# loads too.
+source(file.path(dirname(shared_sqlite), "review_quiz.R"))
 
 # length(questions_r()) is now dynamic — see load_questions() below
 
@@ -144,37 +65,14 @@ get_con <- function() {
 db_exec  <- function(sql, params = NULL) DBI::dbExecute(get_con(), sql, params = params)
 db_query <- function(sql, params = NULL) DBI::dbGetQuery(get_con(), sql, params = params)
 
-ensure_state <- function() {
-  db_exec("INSERT OR REPLACE INTO quiz_state(id, current_q, revealed, self_paced, session_key)
-    SELECT 1,
-      COALESCE((SELECT current_q  FROM quiz_state WHERE id=1), 1),
-      COALESCE((SELECT revealed   FROM quiz_state WHERE id=1), 0),
-      COALESCE((SELECT self_paced FROM quiz_state WHERE id=1), 0),
-      COALESCE((SELECT session_key FROM quiz_state WHERE id=1), 1);")
-}
+ensure_state <- function() review_quiz_ensure_state(db_exec)
 
 init_db <- function() {
   # Defensive: other apps own the users table, but make sure 'active' exists
   # regardless of which app starts first against a fresh DB.
   try(db_exec("ALTER TABLE users ADD COLUMN active INTEGER DEFAULT 1;"), silent = TRUE)
 
-  db_exec("CREATE TABLE IF NOT EXISTS quiz_state (
-    id         INTEGER PRIMARY KEY CHECK(id = 1),
-    current_q  INTEGER DEFAULT 1,
-    revealed   INTEGER DEFAULT 0,
-    self_paced INTEGER DEFAULT 0,
-    session_key INTEGER DEFAULT 1,
-    updated_at TEXT    DEFAULT (CURRENT_TIMESTAMP)
-  );")
-  tryCatch(
-    db_exec("ALTER TABLE quiz_state ADD COLUMN self_paced INTEGER DEFAULT 0;"),
-    error = function(e) NULL
-  )
-  tryCatch(
-    db_exec("ALTER TABLE quiz_state ADD COLUMN session_key INTEGER DEFAULT 1;"),
-    error = function(e) NULL
-  )
-  ensure_state()
+  review_quiz_schema(db_exec)
 
   # Review Quiz is an optional front end to the course wallet. Create the shared
   # ledger defensively so the quiz can start before the class-job-market app.
@@ -208,66 +106,12 @@ init_db <- function() {
     PRIMARY KEY(session_key, user_id)
   );")
 
-  db_exec("CREATE TABLE IF NOT EXISTS quiz_responses (
-    response_id  INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id      TEXT    NOT NULL,
-    q_num        INTEGER NOT NULL,
-    answer       TEXT    NOT NULL,
-    submitted_at TEXT    DEFAULT (CURRENT_TIMESTAMP),
-    UNIQUE(user_id, q_num)
-  );")
-
-  db_exec("CREATE TABLE IF NOT EXISTS quiz_aliases (
-    user_id TEXT PRIMARY KEY,
-    alias   TEXT NOT NULL
-  );")
-
-  db_exec("CREATE TABLE IF NOT EXISTS quiz_questions (
-    q_num   INTEGER PRIMARY KEY,
-    topic   TEXT NOT NULL,
-    text    TEXT NOT NULL,
-    opt_a   TEXT NOT NULL,
-    opt_b   TEXT NOT NULL,
-    opt_c   TEXT NOT NULL,
-    opt_d   TEXT NOT NULL,
-    correct TEXT NOT NULL,
-    explain TEXT
-  );")
-
-  db_exec("CREATE TABLE IF NOT EXISTS quiz_submissions (
-    sub_id       INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id      TEXT NOT NULL,
-    topic        TEXT NOT NULL,
-    text         TEXT NOT NULL,
-    opt_a        TEXT NOT NULL,
-    opt_b        TEXT NOT NULL,
-    opt_c        TEXT NOT NULL,
-    opt_d        TEXT NOT NULL,
-    correct      TEXT NOT NULL,
-    explain      TEXT,
-    submitted_at TEXT DEFAULT (CURRENT_TIMESTAMP),
-    status       TEXT DEFAULT 'pending'
-  );")
 }
 init_db()
 
 # ── Question loading ──────────────────────────────────────────────────────────
 # Returns questions from the DB if any have been uploaded, else built-in defaults.
-load_questions <- function() {
-  rows <- db_query("SELECT * FROM quiz_questions ORDER BY q_num;")
-  if (!nrow(rows)) return(QUESTIONS_DEFAULT)
-  lapply(seq_len(nrow(rows)), function(i) {
-    r <- rows[i, ]
-    list(
-      num     = as.integer(r$q_num),
-      topic   = r$topic,
-      text    = r$text,
-      opts    = c(A = r$opt_a, B = r$opt_b, C = r$opt_c, D = r$opt_d),
-      correct = r$correct,
-      explain = r$explain %||% ""
-    )
-  })
-}
+load_questions <- function() review_quiz_questions(db_query)
 
 # Parse and validate a CSV file path → data frame ready for DB insert, or stop() on error.
 parse_question_csv <- function(path) {
@@ -304,24 +148,7 @@ lookup_shared_session <- function(token, query = db_query) {
   )
 }
 
-get_scores <- function(questions = load_questions()) {
-  resps <- db_query("
-    SELECT qr.user_id,
-           COALESCE(qa.alias, u.display_name) AS display_name,
-           qr.q_num, qr.answer
-    FROM quiz_responses qr
-    JOIN users u ON qr.user_id = u.user_id
-    LEFT JOIN quiz_aliases qa ON qr.user_id = qa.user_id;")
-  if (!nrow(resps)) return(data.frame(user_id=character(), display_name=character(), score=integer()))
-  cm <- setNames(
-    vapply(questions, `[[`, character(1), "correct"),
-    vapply(questions, `[[`, integer(1),   "num"))
-  resps$is_correct <- cm[as.character(resps$q_num)] == resps$answer
-  resps |>
-    dplyr::group_by(user_id, display_name) |>
-    dplyr::summarise(score = sum(is_correct, na.rm = TRUE), .groups = "drop") |>
-    dplyr::arrange(dplyr::desc(score))
-}
+get_scores <- function(questions = load_questions()) review_quiz_scores(db_query, questions)
 
 # The leaderboard may use a student-chosen alias. Token records use the roster
 # display name instead, so the course wallet remains auditable.
@@ -670,26 +497,12 @@ server <- function(input, output, session) {
     if (rv$my_q < length(isolate(questions_r()))) rv$my_q <- rv$my_q + 1L
   })
 
+  # The rule is review_quiz_answer(); this passes it the signed-in student.
   observeEvent(input$submit_ans, {
     req(rv$authed)
-    qs <- isolate(state_r())
-    sp <- isTRUE(as.logical(qs$self_paced[1]))
-    qnum <- if (sp)
-      isolate(rv$my_q)
-    else
-      max(1L, min(as.integer(qs$current_q[1] %||% 1L), length(isolate(questions_r()))))
-    if (!sp && as.logical(qs$revealed[1])) {
-      showNotification("Answer already revealed — too late!", type = "warning"); return()
-    }
-    ltr <- input$submit_ans
-    if (!ltr %in% c("A", "B", "C", "D")) return()
-    tryCatch(
-      db_exec(
-        "INSERT INTO quiz_responses(user_id, q_num, answer)
-         VALUES(?,?,?) ON CONFLICT(user_id, q_num) DO UPDATE SET answer=excluded.answer;",
-        list(rv$user_id, as.integer(qnum), ltr)),
-      error = function(e) showNotification(paste("Error:", e$message), type = "error")
-    )
+    outcome <- review_quiz_answer(db_query, db_exec, rv$user_id, input$submit_ans, isolate(rv$my_q))
+    if (!isTRUE(outcome$ok) && nzchar(outcome$message))
+      showNotification(outcome$message, type = if (startsWith(outcome$message, "Error:")) "error" else "warning")
   })
 
   # ── Leaderboard / display panel ───────────────────────────────────────────────
@@ -1292,12 +1105,10 @@ server <- function(input, output, session) {
 
   observeEvent(input$save_alias_btn, {
     req(rv$user_id)
-    a <- trimws(input$alias_input %||% "")
-    if (!nzchar(a)) { showNotification("Name cannot be blank.", type = "warning"); return() }
-    db_exec("INSERT OR REPLACE INTO quiz_aliases(user_id, alias) VALUES(?, ?);",
-            list(rv$user_id, a))
-    rv$alias <- a
-    showNotification(paste0("Leaderboard name set to: ", a), type = "message")
+    saved <- review_quiz_set_alias(db_exec, rv$user_id, input$alias_input)
+    if (!saved$ok) { showNotification(saved$message, type = "warning"); return() }
+    rv$alias <- saved$alias
+    showNotification(saved$message, type = "message")
   })
 
   observeEvent(input$self_paced_btn, {

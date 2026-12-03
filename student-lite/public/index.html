@@ -78,6 +78,12 @@
   form.pay { margin-top: .2rem; }
   .revealed-head { font-weight: 650; margin-top: .9rem !important; padding-top: .7rem; border-top: 1px solid var(--line); }
   .card > .revealed-head:first-child { margin-top: 0 !important; padding-top: 0; border-top: 0; }
+  .quiz-text { font-size: 1.15rem; font-weight: 650; }
+  button.quiz-option { display: block; width: 100%; text-align: left; margin: .45rem 0; padding: .8rem .9rem; font-size: 1.02rem; white-space: normal;
+                       background: transparent; color: var(--ink); border: 1.5px solid var(--line); }
+  button.quiz-option[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button[aria-pressed=true]:not(.quiz-option) { outline: 3px solid var(--ink); outline-offset: 2px; }
+  tr.quiz-right td, tr.quiz-me td { font-weight: 650; }
   .wide { overflow-x: auto; }
   img.exhibit { max-width: 100%; height: auto; background: #fff; border-radius: 6px; }
   .card p { margin: .3rem 0; }
@@ -121,6 +127,7 @@
       <button type="button" data-view="questions">Exam questions</button>
       <button type="button" data-view="prices">Prices</button>
       <button type="button" data-view="games">Games</button>
+      <button type="button" data-view="quiz">Quiz</button>
     </nav>
 
     <div id="view-today">
@@ -167,6 +174,10 @@
     <div id="view-games" hidden>
       <p class="sub">Your instructor starts a game for class; it shows here within a second. Some games can also be played any time.</p>
       <div id="games-body"></div>
+    </div>
+
+    <div id="view-quiz" hidden>
+      <div id="quiz-body"></div>
     </div>
 
     <div id="view-prices" hidden>
@@ -391,8 +402,8 @@
     return api('POST', path, body).then(function (res) { return res.json(); }).then(function (out) {
       var data = out[name];
       if (data) { box.textContent = ''; pages[name].render(data, box); }
-      var note = el('p', { 'class': 'status ' + (out.ok ? 'open' : 'closed'), role: 'status' }, out.message || out.error || '');
-      box.insertBefore(note, box.firstChild); note.scrollIntoView({ block: 'nearest' });
+      var words = out.message || out.error || '';
+      if (words) { var note = el('p', { 'class': 'status ' + (out.ok ? 'open' : 'closed'), role: 'status' }, words); box.insertBefore(note, box.firstChild); note.scrollIntoView({ block: 'nearest' }); }
       etag = null;   // the balance on Today changed too
     }).catch(function () {
       box.insertBefore(el('p', { 'class': 'status closed', role: 'alert' }, 'Could not reach the server. Nothing was changed; check your connection and try again.'), box.firstChild);
@@ -441,11 +452,57 @@
     });
   }
 
+  // Review Quiz. myQ is this student's own place when the quiz is self-paced.
+  var myQ = 1;
+  function renderQuiz(data, box) {
+    var answer = function (letter) { return act('api/quiz-answer', { answer: letter, q: myQ }, 'quiz'); };
+    myQ = data.self_paced ? data.number : 1;
+    var card = section(box, data.topic + ' · Question ' + data.number + ' of ' + data.n);
+    if (data.self_paced) {
+      var nav = add(card, 'p');
+      var prev = add(nav, 'button', { type: 'button', 'class': 'quiet' }, '← Previous'); nav.appendChild(document.createTextNode(' '));
+      var next = add(nav, 'button', { type: 'button', 'class': 'quiet' }, 'Next →');
+      prev.disabled = data.number <= 1; next.disabled = data.number >= data.n;
+      prev.addEventListener('click', function () { myQ = data.number - 1; load('quiz'); });
+      next.addEventListener('click', function () { myQ = data.number + 1; load('quiz'); });
+    }
+    add(card, 'p', { 'class': 'quiz-text' }, data.text);
+    if (!data.shown) {
+      Object.keys(data.options).forEach(function (letter) {
+        var b = add(card, 'button', { type: 'button', 'class': 'quiz-option' }, letter + '.  ' + data.options[letter]);
+        if (letter === data.mine) b.setAttribute('aria-pressed', 'true');
+        b.addEventListener('click', function () { b.disabled = true; answer(letter); });
+      });
+      add(card, 'p', { 'class': 'sub' }, data.mine ? '✓ Locked in: ' + data.mine + ' — you can still switch.'
+        : (data.self_paced ? 'Tap an answer to submit. The answer is shown once you do.' : 'Tap an answer to submit.'));
+    } else {
+      var right = data.mine === data.correct, key = data.correct + ' — ' + data.options[data.correct];
+      add(card, 'p', { 'class': 'status ' + (right ? 'open' : 'closed'), role: 'status' },
+        right ? 'Correct! ' + key : (data.mine ? 'Your answer: ' + data.mine + '. Correct: ' + key : 'No answer submitted. Correct: ' + key));
+      if (data.explain) add(card, 'p', {}, data.explain);
+    }
+    card = section(box, 'The class');
+    add(card, 'p', {}, data.room.answered + (data.room.answered === 1 ? ' student has' : ' students have') + ' answered question ' + data.room.number + '.');
+    if (data.room.counts) table(card, [{ text: 'Answer' }, { text: 'Responses', n: 1 }],
+      data.room.counts.map(function (c) { return { cls: c.correct ? 'quiz-right' : '', cells: [c.letter + '. ' + c.text + (c.correct ? ' ✓' : ''), String(c.n)] }; }));
+    else add(card, 'p', { 'class': 'sub' }, 'The spread of answers is shown after the reveal.');
+    card = section(box, 'Leaderboard');
+    add(card, 'p', {}, 'You have ' + data.my_score + ' correct.');
+    if (data.leaderboard.length) table(card, [{ text: 'Rank', n: 1 }, { text: 'Name' }, { text: 'Correct', n: 1 }],
+      data.leaderboard.map(function (row, i) { return { cls: row.me ? 'quiz-me' : '', cells: [String(i + 1), row.name, String(row.score)] }; }));
+    else add(card, 'p', { 'class': 'sub' }, 'No answers submitted yet.');
+    var form = add(card, 'form', { 'class': 'pay' });
+    var name = add(add(form, 'label', {}, 'Leaderboard name '), 'input', { id: 'quiz-name', type: 'text', maxlength: '60', value: data.alias || '' });
+    add(form, 'button', { type: 'submit' }, 'Save name');
+    form.addEventListener('submit', function (event) { event.preventDefault(); act('api/quiz-name', { name: name.value, q: myQ }, 'quiz'); });
+  }
+
   function renderGames(data, box) {
     function entry(card, item, live) {
       add(add(card, 'p'), 'strong', {}, item.label);
       add(card, 'p', { 'class': 'sub' }, item.desc);
-      if (item.url) add(add(card, 'p'), 'a', { href: item.url, target: '_blank', rel: 'noopener' }, live ? 'Play now' : 'Open');
+      if (item.view) add(add(card, 'p'), 'button', { type: 'button', 'data-view': item.view }, 'Play here');
+      else if (item.url) add(add(card, 'p'), 'a', { href: item.url, target: '_blank', rel: 'noopener' }, live ? 'Play now' : 'Open');
       else add(card, 'p', { 'class': 'sub' }, 'Opens when your instructor starts it.');
     }
     function priceWar(card, pw) {
@@ -600,11 +657,13 @@
   }
 
   var pages = { account: { path: 'api/account', render: renderAccount }, assignments: { path: 'api/assignments', render: renderAssignments }, prices: { path: 'api/prices', render: renderPrices },
-                questions: { path: 'api/questions', render: renderQuestions }, games: { path: 'api/games', render: renderGames } }, loaded = {};
+                questions: { path: 'api/questions', render: renderQuestions }, games: { path: 'api/games', render: renderGames },
+                quiz: { path: function () { return 'api/quiz?q=' + myQ; }, render: renderQuiz } }, loaded = {};
   function load(name) {
     var box = $(name + '-body');
     if (!loaded[name]) box.textContent = 'Loading…';
-    return api('GET', pages[name].path).then(function (res) {
+    var path = typeof pages[name].path === 'function' ? pages[name].path() : pages[name].path;
+    return api('GET', path).then(function (res) {
       if (res.status === 401) { show('login'); return; }
       if (!res.ok) throw new Error('The server answered ' + res.status + '.');
       return res.json().then(function (data) { box.textContent = ''; pages[name].render(data, box); loaded[name] = true; });
@@ -627,6 +686,9 @@
   document.addEventListener('click', function (event) {
     var name = event.target.getAttribute && event.target.getAttribute('data-reload');
     if (name) load(name);
+    // A "Play here" button inside a page opens another view.
+    var view = event.target.getAttribute && event.target.getAttribute('data-view');
+    if (view && !$('views').contains(event.target)) open(view);
   });
 
   function refresh() {
@@ -661,7 +723,7 @@
       // Exam questions is live too while a question is being funded, so classmates'
       // payments show as they happen; never over a number being typed. Games is
       // live so a game the instructor starts appears without a reload.
-      var fund = active === 'questions' && liveFund, games = active === 'games';
+      var fund = active === 'questions' && liveFund, games = active === 'games' || active === 'quiz';
       if (document.hidden || $('app').hidden || (active !== 'today' && !fund && !games) || asking) return;
       if (!fund && !games && Date.now() - lastFull > 30000) { refresh(); return; }
       asking = true;
@@ -669,7 +731,9 @@
         if (!body || body.v === stamp) return;
         var first = stamp === null; stamp = body.v;
         if (first) return;
-        if (games) return load('games');   // a game starting or stopping
+        // A game starting or stopping; a quiz question moving on or being revealed.
+        // Never over a leaderboard name being typed.
+        if (games) { if (document.activeElement && document.activeElement.id === 'quiz-name') return; return load(active); }
         if (!fund) return refresh();
         var typing = Array.prototype.some.call($('questions-body').querySelectorAll('input'), function (input) { return input.value !== ''; });
         if (!typing && active === 'questions') return load('questions');

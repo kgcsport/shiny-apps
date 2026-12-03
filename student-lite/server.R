@@ -459,6 +459,8 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
            is_live <- identical(g$id, live)
            # Price War is played on this page while it is live.
            if (is_live && identical(g$id, "price_war")) return(list(id = g$id, label = g$label, desc = g$desc, live = TRUE, here = TRUE))
+           # Review Quiz is played on this page's Quiz tab at any time.
+           if (identical(g$id, "review-quiz")) return(list(id = g$id, label = g$label, desc = g$desc, live = is_live, view = "quiz"))
            # A game shown inside the main app opens there, for this class, while it is live.
            url <- if (is.null(g$url)) "/class-job-market/" else if (is_live && isTRUE(g$embedded)) paste0(g$url, class_query) else g$url
            list(id = g$id, label = g$label, desc = g$desc, live = is_live,
@@ -928,6 +930,22 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
       body <- read_body(req)
       saved <- hub$set_display_name(user$user_id, if (is.character(body$name) && length(body$name) == 1L) substr(body$name, 1L, 120L) else "")
       return(lite_json(list(ok = isTRUE(saved$ok), message = saved$message, name = saved$name), if (isTRUE(saved$ok)) 200L else 409L))
+    }
+    # Review Quiz: the hub's shared rules (apps/_shared/review_quiz.R). `q` is
+    # the student's own place when the quiz is self-paced.
+    if (path %in% c("/api/quiz", "/api/quiz-answer", "/api/quiz-name")) {
+      place <- function(x) { x <- suppressWarnings(as.integer(x %||% 1L)); if (length(x) == 1L && !is.na(x)) x else 1L }
+      if (method == "GET" && path == "/api/quiz") {
+        asked <- regmatches(req$QUERY_STRING %||% "", regexpr("(?<=q=)[0-9]{1,4}", req$QUERY_STRING %||% "", perl = TRUE))
+        return(lite_json(hub$review_quiz_student_view(q, user$user_id, place(if (length(asked)) asked else 1L))))
+      }
+      if (method == "POST") {
+        body <- read_body(req)
+        done <- if (path == "/api/quiz-answer") hub$review_quiz_answer(q, hub$db_exec, user$user_id, body$answer, place(body$q))
+                else hub$review_quiz_set_alias(hub$db_exec, user$user_id, if (is.character(body$name) && length(body$name) == 1L) substr(body$name, 1L, 60L) else "")
+        return(lite_json(list(ok = isTRUE(done$ok), message = done$message, quiz = hub$review_quiz_student_view(q, user$user_id, place(body$q))),
+                         if (isTRUE(done$ok)) 200L else 409L))
+      }
     }
     if (method == "GET" && path == "/api/games") return(lite_json(games(user)))
     if (method == "POST" && path == "/api/price-war") {
