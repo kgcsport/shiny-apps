@@ -65,7 +65,7 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     value <- sub("^arcade_token=", "", cookies[startsWith(cookies, "arcade_token=")])
     if (!length(value)) return("")
     token <- utils::URLdecode(value[1])
-    if (grepl("^[A-Za-z0-9]{20,128}$", token)) token else ""
+    if (grepl("^[A-Za-z0-9]{20,128}$", token, perl = TRUE)) token else ""
   }
   session_user <- function(req) {
     row <- hub$lookup_token(session_token(req))
@@ -73,6 +73,19 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     if (as.integer(row$active[1] %||% 1L) == 0L || as.integer(row$is_admin[1] %||% 0L) == 1L ||
         as.integer(row$is_demo[1] %||% 0L) == 1L) return(NULL)
     row[1, c("user_id", "display_name", "course", "section"), drop = FALSE]
+  }
+  # For the once-a-second change check only: a session found in the database
+  # is remembered for 30 seconds, so the check does not look it up each time.
+  # It answers with a counter and nothing else.
+  seen_sessions <- new.env()
+  signed_in_lately <- function(token, now = as.numeric(Sys.time())) {
+    if (!nzchar(token)) return(FALSE)
+    until <- seen_sessions[[token]]
+    if (!is.null(until) && until > now) return(TRUE)
+    if (!nrow(hub$lookup_token(token))) return(FALSE)
+    if (length(seen_sessions) > 5000L) rm(list = ls(seen_sessions), envir = seen_sessions)
+    seen_sessions[[token]] <- now + 30
+    TRUE
   }
   read_body <- function(req) {
     raw <- tryCatch(req$rook.input$read(), error = function(e) raw(0))
@@ -619,11 +632,21 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     }
     if (method == "POST" && path == "/api/logout") {
       # Signing out ends the shared session, here and in the Shiny app.
+      if (nzchar(session_token(req))) suppressWarnings(rm(list = session_token(req), envir = seen_sessions))
       hub$delete_token(session_token(req))
       return(lite_json(list(ok = TRUE), headers = list("Set-Cookie" = clear_cookie)))
     }
     if (method == "GET" && path == "/api/config")
       return(lite_json(list(google = isTRUE(hub$GOOGLE_AUTH_ENABLED))))
+
+    # "Has anything changed?" for the live pages, asked every second. It reads
+    # SQLite's own change counters (the hub's db_change_stamp) and no table, so
+    # a page fetches its full state only when the answer moves.
+    if (method == "GET" && path == "/api/changed") {
+      if (!signed_in_lately(session_token(req))) return(lite_json(list(error = "Sign in first."), 401L))
+      return(list(status = 200L, headers = list("Content-Type" = "application/json; charset=utf-8", "Cache-Control" = "no-store"),
+                  body = paste0('{"v":"', hub$db_change_stamp(), '"}')))
+    }
 
     if (startsWith(path, "/api/tracker/")) {
       instructor <- session_instructor(req)

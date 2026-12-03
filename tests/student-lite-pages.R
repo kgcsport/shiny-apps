@@ -187,14 +187,36 @@ down <- get("/api/assignments", "ana@test.edu")$json
 stopifnot(identical(names_of(down$pending), c("PS2", "PS3")), grepl("Could not reach", down$note))
 stopifnot(identical(before, contents()))
 
+# ── "Has anything changed?" ─────────────────────────────────────────────────
+# Signed-in people only (students and instructors). The answer holds still
+# while nothing is written and moves when something is, from this service or
+# from another process such as the Shiny app.
+stopifnot(get("/api/changed")$status == 401L)
+token <- hub$make_token(); hub$store_token(token, "ana@test.edu")
+changed <- function() jsonlite::fromJSON(as.character(app$call(list(REQUEST_METHOD = "GET", PATH_INFO = "/api/changed",
+  HTTP_COOKIE = paste0("arcade_token=", token), rook.input = list(read = function() raw(0))))$body))$v
+first <- changed()
+stopifnot(nzchar(first), identical(first, changed()), get("/api/changed", "prof@test.edu")$status == 200L)
+still <- changed()   # signing the instructor in was a write; start again from here
+stopifnot(identical(still, changed()))
+run("UPDATE users SET display_name='Ben B' WHERE user_id='ben@test.edu';")
+own_write <- changed()
+other <- DBI::dbConnect(RSQLite::SQLite(), file.path(scratch, "data", "class-job-market.sqlite"))
+DBI::dbExecute(other, "UPDATE users SET display_name='Ben C' WHERE user_id='ben@test.edu';"); DBI::dbDisconnect(other)
+stopifnot(!identical(still, own_write), !identical(own_write, changed()))
+# The check itself writes nothing, so it never wakes the Shiny app's pages.
+before <- contents(); invisible(replicate(20, changed())); stopifnot(identical(before, contents()))
+
 # The page offers each view and never polls the read-only ones.
 html <- get("/")$body
 stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account", html, fixed = TRUE),
           grepl('data-view="prices"', html, fixed = TRUE), grepl("api/prices", html, fixed = TRUE),
           grepl('data-view="assignments"', html, fixed = TRUE), grepl("api/assignments", html, fixed = TRUE),
-          # One timer only, and it asks only while Today is the page on screen.
+          # One timer only, it runs only while Today is the page on screen, and
+          # each second it asks the cheap question, not for the page's state.
           lengths(regmatches(html, gregexpr("setInterval", html, fixed = TRUE))) == 1L,
-          grepl("!$('app').hidden && active === 'today') refresh();", html, fixed = TRUE),
+          grepl("$('app').hidden || active !== 'today' || asking) return;", html, fixed = TRUE),
+          grepl("api('GET', 'api/changed')", html, fixed = TRUE), grepl("api('GET', 'api/changed')", get("/tracker")$body, fixed = TRUE),
           grepl("if (pages[active]) load(active); else refresh();", html, fixed = TRUE))
 
 cat("student lite pages: PASS\n")

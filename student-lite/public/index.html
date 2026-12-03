@@ -174,7 +174,7 @@
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
-  var etag = null, dirty = false, timer = null, current = null, active = 'today';
+  var etag = null, dirty = false, timer = null, current = null, active = 'today', stamp = null, asking = false, lastFull = 0;
 
   function api(method, path, body, extraHeaders) {
     var headers = { 'X-Requested-With': 'student-lite' };
@@ -399,6 +399,7 @@
   });
 
   function refresh() {
+    lastFull = Date.now();
     return api('GET', 'api/state', undefined, etag ? { 'If-None-Match': etag } : {}).then(function (res) {
       if (res.status === 304) return;
       if (res.status === 401) {
@@ -420,9 +421,19 @@
   }
   function schedule() {
     clearInterval(timer);
-    // Only Today is live (bids, jobs shown during class). The other pages
-    // are not asked for on a timer.
-    timer = setInterval(function () { if (!document.hidden && !$('app').hidden && active === 'today') refresh(); }, 10000);
+    // Only Today is live (bids, jobs shown during class). Every second it asks
+    // the server one cheap question, "has anything changed?", and fetches the
+    // page's state only when the answer moves. Every 30 seconds it fetches
+    // anyway, for what changes with the clock (a bidding window closing).
+    // The other pages are not asked for on a timer.
+    timer = setInterval(function () {
+      if (document.hidden || $('app').hidden || active !== 'today' || asking) return;
+      if (Date.now() - lastFull > 30000) { refresh(); return; }
+      asking = true;
+      api('GET', 'api/changed').then(function (res) { return res.ok ? res.json() : null; }).then(function (body) {
+        if (body && body.v !== stamp) { var first = stamp === null; stamp = body.v; if (!first) return refresh(); }
+      }).catch(function () {}).then(function () { asking = false; });
+    }, 1000);
   }
 
   $('login-form').addEventListener('submit', function (event) {

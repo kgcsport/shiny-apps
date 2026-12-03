@@ -81,8 +81,12 @@ service for that reason.
 
 Tabs at the top of the student page open read-only views. Each is fetched when
 opened, when the student comes back to the page, or on Reload; never on a
-timer. Each writes nothing. Only Today, where students act during class,
-checks every 10 seconds, and only while it is the tab on screen.
+timer. Each writes nothing.
+
+The live pages (Today and the tracker) ask `GET /api/changed` once a second
+while on screen. It reads SQLite's change counters and no table (about 0.6
+ms); the page fetches its state only when the answer moves, and every 30
+seconds anyway for what changes with the clock.
 
 - **Grades and account** (`GET /api/account`): course grade breakdown, released
   assessment grades, the student's jobs, token history. A grade that must be

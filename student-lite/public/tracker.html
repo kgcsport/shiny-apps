@@ -419,7 +419,18 @@
       .catch(function () { $('login-error').textContent = 'Could not reach the server.'; });
   });
   document.addEventListener('visibilitychange', function () { if (!document.hidden && !$('app').hidden) refresh(); });
-  setInterval(function () { if (!document.hidden && !$('app').hidden && !busy) refresh(); }, 8000);
+  // Every second, one cheap question: "has anything changed?". The class's
+  // state is fetched only when the answer moves, and every 30 seconds anyway
+  // for what changes with the clock.
+  var stamp = null, asking = false, lastFull = 0;
+  setInterval(function () {
+    if (document.hidden || $('app').hidden || busy || asking || !current) return;
+    if (Date.now() - lastFull > 30000) { lastFull = Date.now(); refresh(); return; }
+    asking = true;
+    api('GET', 'api/changed').then(function (res) { return res.ok ? res.json() : null; }).then(function (body) {
+      if (body && body.v !== stamp) { var first = stamp === null; stamp = body.v; if (!first) { lastFull = Date.now(); return refresh(); } }
+    }).catch(function () {}).then(function () { asking = false; });
+  }, 1000);
 
   function start() {
     return api('GET', 'api/tracker/classes').then(function (res) {
