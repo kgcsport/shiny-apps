@@ -120,6 +120,7 @@
       <button type="button" data-view="assignments">Assignments</button>
       <button type="button" data-view="questions">Exam questions</button>
       <button type="button" data-view="prices">Prices</button>
+      <button type="button" data-view="games">Games</button>
     </nav>
 
     <div id="view-today">
@@ -163,8 +164,13 @@
       <div id="questions-body"></div>
     </div>
 
+    <div id="view-games" hidden>
+      <p class="sub">Your instructor starts a game for class; it shows here within a second. Some games can also be played any time.</p>
+      <div id="games-body"></div>
+    </div>
+
     <div id="view-prices" hidden>
-      <p class="sub">What each way of spending tokens costs. Pass Insurance can be bought here and the question fund is under Exam questions; extensions and reweights are in the <a href="/class-job-market/">main app</a>. <button class="quiet" type="button" data-reload="prices">Reload</button></p>
+      <p class="sub">What each way of spending tokens costs. Pass Insurance, extensions and grade reweights can be bought here; the question fund is under Exam questions. <button class="quiet" type="button" data-reload="prices">Reload</button></p>
       <div id="prices-body"></div>
     </div>
 
@@ -435,6 +441,24 @@
     });
   }
 
+  function renderGames(data, box) {
+    function entry(card, item, live) {
+      var p = add(card, 'p'); add(p, 'strong', {}, item.label);
+      if (live) add(p, 'span', { 'class': 'status open' }, ' Live now');
+      add(card, 'p', { 'class': 'sub' }, item.desc);
+      if (item.url) add(add(card, 'p'), 'a', { href: item.url, target: '_blank', rel: 'noopener' }, live ? 'Play now' : 'Open');
+      else add(card, 'p', { 'class': 'sub' }, 'Opens when your instructor starts it.');
+    }
+    var now = data.games.filter(function (g) { return g.live; });
+    var card = section(box, 'Live now');
+    if (now.length) now.forEach(function (g) { entry(card, g, true); });
+    else add(card, 'p', { 'class': 'sub' }, 'No game is running for your class.');
+    card = section(box, 'Games');
+    data.games.filter(function (g) { return !g.live; }).forEach(function (g) { entry(card, g, false); });
+    card = section(box, 'Demos');
+    data.demos.forEach(function (d) { entry(card, d, false); });
+  }
+
   // Buy extra time: choose, see the price, then confirm that price. Below it,
   // the extensions already bought and what can be done about each.
   function extensionForm(card, f) {
@@ -556,7 +580,7 @@
   }
 
   var pages = { account: { path: 'api/account', render: renderAccount }, assignments: { path: 'api/assignments', render: renderAssignments }, prices: { path: 'api/prices', render: renderPrices },
-                questions: { path: 'api/questions', render: renderQuestions } }, loaded = {};
+                questions: { path: 'api/questions', render: renderQuestions }, games: { path: 'api/games', render: renderGames } }, loaded = {};
   function load(name) {
     var box = $(name + '-body');
     if (!loaded[name]) box.textContent = 'Loading…';
@@ -615,15 +639,17 @@
     // The other pages are not asked for on a timer.
     timer = setInterval(function () {
       // Exam questions is live too while a question is being funded, so classmates'
-      // payments show as they happen; never over a number being typed.
-      var fund = active === 'questions' && liveFund;
-      if (document.hidden || $('app').hidden || (active !== 'today' && !fund) || asking) return;
-      if (!fund && Date.now() - lastFull > 30000) { refresh(); return; }
+      // payments show as they happen; never over a number being typed. Games is
+      // live so a game the instructor starts appears without a reload.
+      var fund = active === 'questions' && liveFund, games = active === 'games';
+      if (document.hidden || $('app').hidden || (active !== 'today' && !fund && !games) || asking) return;
+      if (!fund && !games && Date.now() - lastFull > 30000) { refresh(); return; }
       asking = true;
       api('GET', 'api/changed').then(function (res) { return res.ok ? res.json() : null; }).then(function (body) {
         if (!body || body.v === stamp) return;
         var first = stamp === null; stamp = body.v;
         if (first) return;
+        if (games) return load('games');   // a game starting or stopping
         if (!fund) return refresh();
         var typing = Array.prototype.some.call($('questions-body').querySelectorAll('input'), function (input) { return input.value !== ''; });
         if (!typing && active === 'questions') return load('questions');

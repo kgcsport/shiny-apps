@@ -102,6 +102,9 @@ seconds anyway for what changes with the clock.
 Measured locally on test data (2026-12-03): 4 to 33 ms per request; memory
 settles at about 174 MB and stays flat over 4,000 requests.
 
+- **Games** (`GET /api/games`): the game catalog, the game the instructor has
+  started for the class (shown within a second), and links. The games
+  themselves are still separate Shiny apps.
 - **Exam questions** (`GET /api/questions`): each exam's fund and the questions
   the class has revealed, with their tables or graphs. A question's text is
   sent only once revealed; answers and rubrics are never sent.
@@ -121,7 +124,8 @@ within a second while a question is being funded.
 
 ## What it does not do
 
-- For students: the policy brief (by decision) and games stay in the Shiny app.
+- For students: the policy brief stays in the Shiny app (by decision). Games are
+  listed and linked here but each still runs as its own Shiny app.
 - Students enrolled in more than one course see their primary course only.
 
 ## To put it in front of a class

@@ -449,6 +449,23 @@ stopifnot(is.null(get("/api/prices", "ben@test.edu")$json$extension_form), off$s
           identical(off$json$message, "Assignment Extension is not offered in this class."), nrow(held()) == 3L)
 hub$set_setting("extension_spending_enabled", "1")
 
+# ── Games: the catalog and the game started for this class ─────────────────
+quiet <- get("/api/games", "ben@test.edu")$json
+labels <- names_of(quiet$games, "label")
+by_id <- function(json, id) Filter(function(g) identical(g$id, id), json$games)[[1]]
+stopifnot(get("/api/games")$status == 401L, identical(quiet$live, ""), identical(labels, vapply(hub$GAMES, `[[`, character(1), "label")),
+          identical(names_of(quiet$demos, "label"), vapply(hub$DEMOS, `[[`, character(1), "label")),
+          identical(by_id(quiet, "review-quiz")$url, "/review-quiz/"),       # playable any time
+          is.null(by_id(quiet, "club-insurance-game")$url), is.null(by_id(quiet, "voting_lab")$url))   # only when started
+run("INSERT INTO scope_arcade_state(scope_key,active_game,updated_at) VALUES(?,?,CURRENT_TIMESTAMP);", list(scope_key, "club-insurance-game"))
+run("INSERT INTO scope_arcade_state(scope_key,active_game,updated_at) VALUES('other course::09','price_war',CURRENT_TIMESTAMP);")
+started <- get("/api/games", "ben@test.edu")$json
+stopifnot(identical(started$live, "club-insurance-game"), isTRUE(by_id(started, "club-insurance-game")$live), !isTRUE(by_id(started, "price_war")$live),
+          grepl("^/club-insurance-game/\\?course=.+&section=.+", by_id(started, "club-insurance-game")$url))
+run("UPDATE scope_arcade_state SET active_game='voting_lab' WHERE scope_key=?;", list(scope_key))
+stopifnot(identical(by_id(get("/api/games", "ben@test.edu")$json, "voting_lab")$url, "/class-job-market/"))
+run("DELETE FROM scope_arcade_state;")
+
 # ── Display name: the hub's set_display_name() ─────────────────────────────
 stopifnot(post("/api/name", list(name = "X"))$status == 401L, post("/api/name", list(name = "   "), "ana@test.edu")$status == 409L,
           post("/api/name", list(name = list("a", "b")), "ana@test.edu")$status == 409L)
@@ -467,8 +484,9 @@ stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account",
           # One timer only, it runs only while Today is the page on screen, and
           # each second it asks the cheap question, not for the page's state.
           lengths(regmatches(html, gregexpr("setInterval", html, fixed = TRUE))) == 1L,
-          grepl("$('app').hidden || (active !== 'today' && !fund) || asking) return;", html, fixed = TRUE),
-          grepl("var fund = active === 'questions' && liveFund;", html, fixed = TRUE),
+          grepl("$('app').hidden || (active !== 'today' && !fund && !games) || asking) return;", html, fixed = TRUE),
+          grepl("var fund = active === 'questions' && liveFund, games = active === 'games';", html, fixed = TRUE),
+          grepl('data-view="games"', html, fixed = TRUE), grepl("api/games", html, fixed = TRUE),
           grepl('data-view="questions"', html, fixed = TRUE), grepl("api/insurance", html, fixed = TRUE), grepl("api/name", html, fixed = TRUE),
           grepl("api/extension-quote", html, fixed = TRUE), grepl("act('api/extension', ask, 'prices')", html, fixed = TRUE), grepl("api/extension-refund", html, fixed = TRUE),
           grepl("api/reweight-quote", html, fixed = TRUE), grepl("act('api/reweight', ask, 'prices')", html, fixed = TRUE),
