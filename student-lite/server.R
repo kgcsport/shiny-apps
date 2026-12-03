@@ -236,7 +236,7 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     }) else list()
     assessments <- lapply(unique(imports$id), function(id) {
       batch <- imports[imports$id == id, , drop = FALSE]
-      if (!shown[match(id, imports$id)]) return(list(name = batch$assessment_name[1], revealed = FALSE))
+      if (!shown[match(id, imports$id)]) return(list(id = as.integer(id), name = batch$assessment_name[1], revealed = FALSE))
       text <- function(x) { x <- trimws(as.character(x %||% "")); if (length(x) && !is.na(x[1]) && nzchar(x[1])) x[1] else NULL }
       detail <- batch[!batch$field_key %in% c("final_grade", "overall_exam_note"), , drop = FALSE]
       list(name = batch$assessment_name[1], revealed = TRUE,
@@ -313,15 +313,41 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
          }))
   }
 
-  # ── Prices: what each spending option costs, read-only ─────────────────────
+  # A student reveals one of their own grades: the same single row the main
+  # app writes. Only a grade that is theirs and waiting to be revealed.
+  reveal_grade <- function(user, import_id) {
+    import_id <- suppressWarnings(as.integer(import_id %||% NA))
+    mine <- if (is.na(import_id)) data.frame() else q(
+      "SELECT 1 FROM assessment_grade_imports ai JOIN assessment_grade_values av ON av.import_id=ai.id
+       WHERE ai.id=? AND LOWER(av.user_id)=LOWER(?) AND COALESCE(ai.require_reveal,0)=1 LIMIT 1;", list(import_id, user$user_id))
+    if (!nrow(mine)) return(list(ok = FALSE, message = "That grade is not waiting to be revealed."))
+    hub$db_exec("INSERT OR IGNORE INTO assessment_grade_reveals(import_id,user_id) VALUES(?,?);", list(import_id, user$user_id))
+    list(ok = TRUE, message = "Revealed.")
+  }
+
+  # ── Prices: what each spending option costs ────────────────────────────────
   # The hub's own price lists (spend_price_data), which the Spend tab draws
-  # from too. Buying stays in the main app.
+  # from too. The one purchase made here is a question fund contribution,
+  # through the hub's fund_contribute(); every other purchase stays in the
+  # main app.
+  class_scope <- function(user) list(course = user$course, sections = user$section, scope_key = scope_key(user))
   prices <- function(user) {
-    scope <- list(course = user$course, sections = user$section, scope_key = scope_key(user))
+    scope <- class_scope(user)
     if (!identical(as.character(hub$class_setting("spending_enabled", "1")), "1")) return(list(spending = FALSE))
     options <- hub$spend_options_for(scope$scope_key)
-    c(list(spending = TRUE, on_hand = number(hub$token_balance_in_course(user$user_id))),
-      hub$spend_price_data(user$user_id, options, hub$fund_question_state(scope), scope$scope_key))
+    fund_state <- hub$fund_question_state(scope)
+    # The question each exam's fund is collecting for now.
+    collecting <- if (isTRUE(options[["flex_question"]])) lapply(Filter(function(fund) nrow(fund$next_question) > 0, fund_state$funds), function(fund)
+      list(key = fund$exam_key, label = fund$exam_label, question = fund$unlocked_n + 1L, price = number(fund$target),
+           paid = number(fund$funded), remaining = number(fund$remaining))) else list()
+    c(list(spending = TRUE, on_hand = number(hub$token_balance_in_course(user$user_id)), collecting = collecting),
+      hub$spend_price_data(user$user_id, options, fund_state, scope$scope_key))
+  }
+  contribute <- function(user, exam_key, amount) {
+    outcome <- hub$fund_contribute(user$user_id, user$display_name, class_scope(user),
+                                   if (is.character(exam_key) && length(exam_key) == 1L && nzchar(exam_key)) exam_key else NULL,
+                                   suppressWarnings(as.numeric(amount %||% NA)))
+    list(ok = identical(outcome$type, "message") && isTRUE(outcome$changed), message = outcome$message)
   }
   save_bids <- function(user, bids) {
     scope <- scope_key(user)
@@ -694,6 +720,17 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
       return(lite_json(hub$with_setting_context(setting_context(user), assignments(user))))
     if (method == "GET" && path == "/api/prices")
       return(lite_json(hub$with_setting_context(setting_context(user), prices(user))))
+    if (method == "POST" && path == "/api/reveal") {
+      body <- read_body(req)
+      result <- hub$with_setting_context(setting_context(user), { done <- reveal_grade(user, body$import_id); c(done, list(account = account(user))) })
+      return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
+    }
+    if (method == "POST" && path == "/api/contribute") {
+      body <- read_body(req)
+      if (is.null(body)) return(lite_json(list(error = "Bad request"), 400L))
+      result <- hub$with_setting_context(setting_context(user), { done <- contribute(user, body$exam, body$amount); c(done, list(prices = prices(user))) })
+      return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
+    }
     if (method == "POST" && path == "/api/bids") {
       body <- read_body(req)
       if (is.null(body) || !is.list(body$bids)) return(lite_json(list(error = "Bad request"), 400L))

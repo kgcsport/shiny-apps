@@ -81,7 +81,7 @@ service for that reason.
 
 Tabs at the top of the student page open read-only views. Each is fetched when
 opened, when the student comes back to the page, or on Reload; never on a
-timer. Each writes nothing.
+timer. Reading one writes nothing.
 
 The live pages (Today and the tracker) ask `GET /api/changed` once a second
 while on screen. It reads SQLite's change counters and no table (about 0.6
@@ -102,10 +102,15 @@ seconds anyway for what changes with the clock.
 Measured locally on test data (2026-12-03): 4 to 33 ms per request; memory
 settles at about 174 MB and stays flat over 4,000 requests.
 
+Two things can be done from these pages, each through the hub's own rule:
+reveal a grade that is waiting (`POST /api/reveal`), and pay into the
+Candidate Question Fund (`POST /api/contribute`, the hub's `fund_contribute`).
+Prices updates within a second while a question is being funded.
+
 ## What it does not do
 
-- For students: purchases, revealing a grade, changing the display name, and
-  games stay in the Shiny app.
+- For students: insurance, extensions, reweights, reading revealed questions,
+  changing the display name, and games stay in the Shiny app.
 - Students enrolled in more than one course see their primary course only.
 
 ## To put it in front of a class

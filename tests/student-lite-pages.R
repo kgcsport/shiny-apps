@@ -1,6 +1,8 @@
 #!/usr/bin/env Rscript
-# The fast student page's read-only pages (student-lite/server.R). Each answers
-# with the hub's own numbers, for the signed-in student only, and writes nothing.
+# The fast student page's other pages (student-lite/server.R). Each answers
+# with the hub's own numbers, for the signed-in student only, and reading one
+# writes nothing. The two things a student can do from them, reveal a grade
+# and pay into the question fund, go through the hub's own rule.
 suppressPackageStartupMessages({ library(DBI); library(RSQLite); library(jsonlite) })
 
 scratch <- tempfile("student-lite-pages-")
@@ -79,7 +81,7 @@ shown <- acct$assessments[[which(names_of(acct$assessments) == "Midterm exam")]]
 kept <- acct$assessments[[which(names_of(acct$assessments) == "Final exam")]]
 stopifnot(isTRUE(shown$revealed), shown$final == 70, identical(unlist(shown$notes), "Curved by 2"),
           identical(names_of(shown$parts, "label"), "Question 1"), shown$parts[[1]]$points == 33,
-          identical(kept$revealed, FALSE), identical(sort(names(kept)), c("name", "revealed")), !grepl("\"final\":40|:12[,}]", res$body))
+          identical(kept$revealed, FALSE), identical(sort(names(kept)), c("id", "name", "revealed")), !grepl("\"final\":40|:12[,}]", res$body))
 # Once she reveals it in the main app, it counts and shows here too.
 run("INSERT INTO assessment_grade_reveals(import_id,user_id) VALUES(2,'ana@test.edu');")
 after_reveal <- get("/api/account", "ana@test.edu")$json
@@ -207,6 +209,80 @@ stopifnot(!identical(still, own_write), !identical(own_write, changed()))
 # The check itself writes nothing, so it never wakes the Shiny app's pages.
 before <- contents(); invisible(replicate(20, changed())); stopifnot(identical(before, contents()))
 
+# ── Doing things: reveal a grade, pay into the question fund ───────────────
+post <- function(path, body, uid = NULL, header = "student-lite") {
+  cookie <- if (is.null(uid)) "" else { token <- hub$make_token(); hub$store_token(token, uid); paste0("arcade_token=", token) }
+  raw <- charToRaw(as.character(jsonlite::toJSON(body, auto_unbox = TRUE, null = "null")))
+  res <- app$call(list(REQUEST_METHOD = "POST", PATH_INFO = path, HTTP_COOKIE = cookie, HTTP_X_REQUESTED_WITH = header, rook.input = list(read = function() raw)))
+  res$json <- jsonlite::fromJSON(as.character(res$body), simplifyVector = FALSE)
+  res
+}
+count <- function(sql) hub$db_query(sql)[[1]][1]
+hub$assignment_review_configured <- function() FALSE
+# Reveal: only her own grade, only one that is waiting; then it counts.
+stopifnot(post("/api/reveal", list(import_id = 2))$status == 401L,
+          post("/api/reveal", list(import_id = 2), "ana@test.edu", header = "")$status == 400L,
+          post("/api/reveal", list(import_id = 2), "ben@test.edu")$status == 409L,      # not his
+          post("/api/reveal", list(import_id = 1), "ana@test.edu")$status == 409L,      # nothing to reveal
+          post("/api/reveal", list(import_id = "x; DROP"), "ana@test.edu")$status == 409L,
+          count("SELECT COUNT(*) FROM assessment_grade_reveals;") == 0L)
+waiting <- get("/api/account", "ana@test.edu")$json$assessments
+stopifnot(identical(waiting[[which(names_of(waiting) == "Final exam")]]$id, 2L))
+revealed <- post("/api/reveal", list(import_id = 2), "ana@test.edu")
+stopifnot(revealed$status == 200L, isTRUE(revealed$json$ok), isTRUE(all.equal(revealed$json$account$grade$overall, hub$compute_student_grade("ana@test.edu")$overall)),
+          identical(hub$db_query("SELECT import_id, user_id FROM assessment_grade_reveals;"), data.frame(import_id = 2L, user_id = "ana@test.edu")),
+          post("/api/reveal", list(import_id = 2), "ana@test.edu")$status == 200L, count("SELECT COUNT(*) FROM assessment_grade_reveals;") == 1L)
+
+# Contribute: the hub's fund_contribute() decides. Ana has 3 tokens; the Final
+# fund's first question costs 6.
+fund <- function(json, label = "Final") Filter(function(f) identical(f$label, label), json$collecting)[[1]]
+start <- get("/api/prices", "ana@test.edu")$json
+stopifnot(fund(start)$question == 1L, fund(start)$price == 6, fund(start)$paid == 0, identical(fund(start)$key, "final"),
+          post("/api/contribute", list(exam = "final", amount = 2))$status == 401L,
+          post("/api/contribute", list(exam = "final", amount = 2), "ana@test.edu", header = "")$status == 400L)
+refused <- lapply(list(-1, 0, "abc", NULL), function(amount) post("/api/contribute", list(exam = "final", amount = amount), "ana@test.edu"))
+stopifnot(all(vapply(refused, function(res) res$status == 409L && identical(res$json$message, "Enter a positive token amount."), logical(1))),
+          count("SELECT COUNT(*) FROM flex_question_contributions;") == 0L)
+paid <- post("/api/contribute", list(exam = "final", amount = 2), "ana@test.edu")
+row <- hub$db_query("SELECT user_id, amount, earning, source_type, course FROM token_ledger ORDER BY id DESC LIMIT 1;")
+stopifnot(paid$status == 200L, identical(paid$json$message, "You contributed 2 tokens. 4 remain."),
+          paid$json$prices$on_hand == 1, fund(paid$json$prices)$paid == 2, fund(paid$json$prices)$remaining == 4,
+          row$user_id == "ana@test.edu", row$amount == -2, row$earning == 0L, row$source_type == "flex_question_contribution", row$course == "econ 101",
+          # Spending does not touch what counts toward participation.
+          hub$gross_participation_tokens("ana@test.edu") == acct$tokens$earned)
+# She is never charged more than she has: asking for 5 with 1 on hand pays 1.
+capped <- post("/api/contribute", list(exam = "final", amount = 5), "ana@test.edu")
+broke <- post("/api/contribute", list(exam = "final", amount = 1), "ana@test.edu")
+stopifnot(identical(capped$json$message, "You contributed 1 tokens. 3 remain."), capped$json$prices$on_hand == 0,
+          broke$status == 409L, identical(broke$json$message, "Not enough spendable tokens."), hub$token_balance_in_course("ana@test.edu") == 0)
+# Nor more than the question needs: Ben offers 99, pays the 3 left, and the
+# question is revealed; the fund moves on to question 2 at its own price.
+ben_before <- hub$token_balance_in_course("ben@test.edu")
+last <- post("/api/contribute", list(exam = "final", amount = 99), "ben@test.edu")
+stopifnot(last$status == 200L, identical(last$json$message, "You contributed 3 tokens. Question #1 is now public!"),
+          hub$token_balance_in_course("ben@test.edu") == ben_before - 3, fund(last$json$prices)$question == 2L, fund(last$json$prices)$price == 8,
+          count("SELECT COALESCE(SUM(amount),0) FROM flex_question_contributions;") == 6,
+          count("SELECT COUNT(*) FROM flex_question_scope_state WHERE unlocked_at IS NOT NULL;") == 1L,
+          # The other exam's fund is untouched, and paying with no exam named goes to the first open fund.
+          fund(last$json$prices, "Midterm")$paid == 0)
+# Switched off by the instructor: refused, nothing charged.
+hub$set_setting("flex_question_spending_enabled", "0")
+off <- post("/api/contribute", list(exam = "final", amount = 1), "ben@test.edu")
+hub$set_setting("flex_question_spending_enabled", "1"); hub$set_setting("spending_enabled", "0")
+all_off <- post("/api/contribute", list(exam = "final", amount = 1), "ben@test.edu")
+hub$set_setting("spending_enabled", "1")
+stopifnot(off$status == 409L, grepl("not offered", off$json$message), all_off$status == 409L, grepl("not active", all_off$json$message),
+          hub$token_balance_in_course("ben@test.edu") == ben_before - 3)
+# A failure part-way leaves nothing behind: the debit and the contribution
+# are one transaction.
+real_exec <- hub$db_exec
+hub$db_exec <- function(sql, params = NULL) if (grepl("INSERT INTO flex_question_contributions", sql, fixed = TRUE)) stop("disk full") else real_exec(sql, params)
+broken <- post("/api/contribute", list(exam = "final", amount = 1), "ben@test.edu")
+hub$db_exec <- real_exec
+stopifnot(broken$status == 500L, hub$token_balance_in_course("ben@test.edu") == ben_before - 3,
+          count("SELECT COALESCE(SUM(amount),0) FROM flex_question_contributions;") == 6,
+          post("/api/contribute", list(exam = "final", amount = 1), "ben@test.edu")$status == 200L)
+
 # The page offers each view and never polls the read-only ones.
 html <- get("/")$body
 stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account", html, fixed = TRUE),
@@ -215,7 +291,9 @@ stopifnot(grepl('data-view="account"', html, fixed = TRUE), grepl("api/account",
           # One timer only, it runs only while Today is the page on screen, and
           # each second it asks the cheap question, not for the page's state.
           lengths(regmatches(html, gregexpr("setInterval", html, fixed = TRUE))) == 1L,
-          grepl("$('app').hidden || active !== 'today' || asking) return;", html, fixed = TRUE),
+          grepl("$('app').hidden || (active !== 'today' && !fund) || asking) return;", html, fixed = TRUE),
+          grepl("var fund = active === 'prices' && liveFund;", html, fixed = TRUE),
+          grepl("api/reveal", html, fixed = TRUE), grepl("api/contribute", html, fixed = TRUE),
           grepl("api('GET', 'api/changed')", html, fixed = TRUE), grepl("api('GET', 'api/changed')", get("/tracker")$body, fixed = TRUE),
           grepl("if (pages[active]) load(active); else refresh();", html, fixed = TRUE))
 

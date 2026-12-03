@@ -74,6 +74,8 @@
   tr.item td:first-child { padding-left: .9rem; color: var(--muted); }
   .big { font-size: 1.7rem; font-weight: 650; font-variant-numeric: tabular-nums; }
   .card + .card { margin-top: .6rem; }
+  .payrow { display: grid; grid-template-columns: 1fr auto; gap: .6rem; }
+  form.pay { margin-top: .6rem; padding-top: .2rem; border-top: 1px solid var(--line); }
   .card p { margin: .3rem 0; }
   [hidden] { display: none !important; }
 </style>
@@ -152,7 +154,7 @@
     </div>
 
     <div id="view-prices" hidden>
-      <p class="sub">What each way of spending tokens costs. To buy, use the <a href="/class-job-market/">main app</a>. <button class="quiet" type="button" data-reload="prices">Reload</button></p>
+      <p class="sub">What each way of spending tokens costs. You can pay into the question fund here; for everything else, use the <a href="/class-job-market/">main app</a>. <button class="quiet" type="button" data-reload="prices">Reload</button></p>
       <div id="prices-body"></div>
     </div>
 
@@ -174,7 +176,7 @@
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
-  var etag = null, dirty = false, timer = null, current = null, active = 'today', stamp = null, asking = false, lastFull = 0;
+  var etag = null, dirty = false, timer = null, current = null, active = 'today', stamp = null, asking = false, lastFull = 0, liveFund = false;
 
   function api(method, path, body, extraHeaders) {
     var headers = { 'X-Requested-With': 'student-lite' };
@@ -294,7 +296,16 @@
     data.assessments.forEach(function (a) {
       var c = add(box, 'div', { 'class': 'card' });
       add(c, 'p', {}, a.name).style.fontWeight = '650';
-      if (!a.revealed) { add(c, 'p', { 'class': 'sub' }, 'Not revealed yet. Reveal this grade in the main app when you are ready to see it.'); return; }
+      if (!a.revealed) {
+        add(c, 'p', { 'class': 'sub' }, 'Not revealed yet. Once revealed it stays revealed and counts in your course grade above.');
+        var ask = add(c, 'button', { type: 'button' }, 'Reveal this grade'), sure = add(c, 'p', { hidden: '' });
+        add(sure, 'span', {}, 'Show your grade for ' + a.name + '? ');
+        var yes = add(sure, 'button', { type: 'button' }, 'Yes, show it'), no = add(sure, 'button', { type: 'button', 'class': 'quiet' }, 'Not now');
+        ask.addEventListener('click', function () { ask.hidden = true; sure.hidden = false; });
+        no.addEventListener('click', function () { ask.hidden = false; sure.hidden = true; });
+        yes.addEventListener('click', function () { yes.disabled = true; act('api/reveal', { import_id: a.id }, 'account'); });
+        return;
+      }
       add(c, 'p', {}, a.final === null ? 'Grade not available.' : 'Final grade: ' + points(a.final));
       a.notes.forEach(function (note) { add(c, 'p', { 'class': 'sub' }, note); });
       if (a.parts.length) {
@@ -337,14 +348,49 @@
     add(box, 'p', { 'class': 'sub' }, data.note + (data.checked ? ' Checked ' + when(data.checked) + '.' : ''));
   }
 
+  // A change made from one of these pages: send it, then redraw the page from
+  // the state the server sends back, with its message on top.
+  function act(path, body, name) {
+    var box = $(name + '-body');
+    return api('POST', path, body).then(function (res) { return res.json(); }).then(function (out) {
+      var data = out[name === 'account' ? 'account' : 'prices'];
+      if (data) { box.textContent = ''; pages[name].render(data, box); }
+      var note = el('p', { 'class': 'status ' + (out.ok ? 'open' : 'closed'), role: 'status' }, out.message || out.error || '');
+      box.insertBefore(note, box.firstChild); note.scrollIntoView({ block: 'nearest' });
+      etag = null;   // the balance on Today changed too
+    }).catch(function () {
+      box.insertBefore(el('p', { 'class': 'status closed', role: 'alert' }, 'Could not reach the server. Nothing was changed; check your connection and try again.'), box.firstChild);
+    });
+  }
+
   function renderPrices(data, box) {
     function lines(parent, text, cls) { [].concat(text || []).forEach(function (t) { add(parent, 'p', cls ? { 'class': cls } : {}, t); }); }
     function how(parent, pair) { var p = add(parent, 'p'); add(p, 'strong', {}, pair[0]); p.appendChild(document.createTextNode(' ' + pair[1])); }
     function rows(list, keys) { return list.map(function (row) { return { cells: keys.map(function (k) { return row[k]; }) }; }); }
     if (!data.spending) { add(box, 'p', { 'class': 'sub' }, 'Spending is not active for your class.'); return; }
-    add(box, 'p', {}, 'You have ' + points(data.on_hand) + ' tokens on hand.');
+    add(box, 'p', {}, 'You have ' + points(data.on_hand) + (data.on_hand === 1 ? ' token' : ' tokens') + ' on hand.');
+    liveFund = (data.collecting || []).length > 0;
     add(box, 'p', { 'class': 'sub' }, 'Some prices build up over the semester and some start fresh with each purchase. Each option below says which.');
     var card, any = false;
+    // Paying into the question fund comes first: it is the one thing to do here.
+    if ((data.collecting || []).length) {
+      var pay = section(box, 'Pay into the question fund');
+      (data.collecting || []).forEach(function (fund, i) {
+        var form = add(pay, 'form', { 'class': 'pay' }), id = 'pay-' + i;
+        add(form, 'label', { 'for': id }, (data.collecting.length > 1 ? fund.label + ', question ' : 'Question ') + fund.question + ': ' +
+          points(fund.paid) + ' of ' + points(fund.price) + ' paid, ' + points(fund.remaining) + ' to go. Tokens to contribute:');
+        var row = add(form, 'div', { 'class': 'payrow' });
+        var input = add(row, 'input', { id: id, type: 'number', min: '0.01', step: '0.01', inputmode: 'decimal', required: '',
+                                        max: String(Math.min(fund.remaining, data.on_hand)) });
+        var button = add(row, 'button', { type: 'submit' }, 'Contribute');
+        if (!(data.on_hand > 0)) { input.disabled = true; button.disabled = true; }
+        form.addEventListener('submit', function (event) {
+          event.preventDefault(); button.disabled = true;
+          act('api/contribute', { exam: fund.key, amount: Number(input.value) }, 'prices');
+        });
+      });
+      add(pay, 'p', { 'class': 'sub' }, 'A contribution is charged at once and is not refunded. You are never charged more than the question still needs or than you have.');
+    }
     if (data.insurance) { any = true; card = section(box, data.insurance.title); lines(card, data.insurance.lines); how(card, data.insurance.how); }
     if (data.extension) {
       any = true; card = section(box, data.extension.title); lines(card, data.extension.intro);
@@ -427,11 +473,19 @@
     // anyway, for what changes with the clock (a bidding window closing).
     // The other pages are not asked for on a timer.
     timer = setInterval(function () {
-      if (document.hidden || $('app').hidden || active !== 'today' || asking) return;
-      if (Date.now() - lastFull > 30000) { refresh(); return; }
+      // Prices is live too while a question is being funded, so classmates'
+      // payments show as they happen; never over a number being typed.
+      var fund = active === 'prices' && liveFund;
+      if (document.hidden || $('app').hidden || (active !== 'today' && !fund) || asking) return;
+      if (!fund && Date.now() - lastFull > 30000) { refresh(); return; }
       asking = true;
       api('GET', 'api/changed').then(function (res) { return res.ok ? res.json() : null; }).then(function (body) {
-        if (body && body.v !== stamp) { var first = stamp === null; stamp = body.v; if (!first) return refresh(); }
+        if (!body || body.v === stamp) return;
+        var first = stamp === null; stamp = body.v;
+        if (first) return;
+        if (!fund) return refresh();
+        var typing = Array.prototype.some.call($('prices-body').querySelectorAll('input'), function (input) { return input.value !== ''; });
+        if (!typing && active === 'prices') return load('prices');
       }).catch(function () {}).then(function () { asking = false; });
     }, 1000);
   }

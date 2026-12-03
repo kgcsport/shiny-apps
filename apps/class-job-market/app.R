@@ -4361,6 +4361,99 @@ spend_price_data <- function(uid, options, fund_state, scope_key, setting = clas
   list(insurance = insurance, extension = extension, reweight = reweight, flex_question = questions)
 }
 
+# Pay into one exam's fund, for one student. `exam_key` NULL means the first
+# fund that still has a question to reveal. Returns list(message, type,
+# changed); it shows nothing itself, so the Spend tab and the fast page both
+# call it. The shared state is re-read and written inside one database
+# transaction, so two students paying at the same moment, from either page,
+# cannot both pay for the same last token.
+fund_contribute <- function(uid, name, scope, exam_key = NULL, requested_raw = 0, setting = class_setting) {
+  result <- function(message, type, changed = FALSE) list(message = message, type = type, changed = changed)
+  requested <- suppressWarnings(round_token_spend(requested_raw %||% 0))
+  if (!identical(as.character(setting("spending_enabled", "1")), "1"))
+    return(result("Spending options are not active for this class environment.", "warning"))
+  if (!isTRUE(spend_options_for(scope$scope_key, setting)[["flex_question"]]))
+    return(result("Candidate Question Fund is not offered in this class.", "warning"))
+  if (!is.finite(requested) || requested < TOKEN_SPEND_STEP) return(result("Enter a positive token amount.", "error"))
+  con <- get_con()
+  began <- tryCatch({ DBI::dbExecute(con, "BEGIN IMMEDIATE;"); TRUE }, error = function(e) FALSE)
+  if (!began) return(result("The fund is busy. Try again in a moment.", "error"))
+  finished <- FALSE
+  on.exit(if (!finished) try(DBI::dbExecute(con, "ROLLBACK;"), silent = TRUE), add = TRUE)
+  done <- function(...) { DBI::dbExecute(con, "COMMIT;"); finished <<- TRUE; result(...) }
+
+  # Re-read shared state at commit time so a stale browser cannot fund an
+  # already-unlocked question.
+  funds <- fund_question_state(scope, setting)$funds
+  chosen <- if (is.null(exam_key)) Filter(function(fund) nrow(fund$next_question) > 0, funds)
+            else Filter(function(fund) identical(fund$exam_key, exam_key), funds)
+  if (!length(chosen) || !nrow(chosen[[1]]$next_question)) {
+    return(done("All candidate questions are already unlocked.", "message"))
+  }
+  fq <- chosen[[1]]
+  schedule <- fq$schedule
+  qid <- as.integer(fq$next_question$id[1])
+  # The question's number within its own exam.
+  question_number <- fq$unlocked_n + 1L
+  stored_cost <- suppressWarnings(as.numeric(fq$next_question$unlock_cost[1]))
+  target <- if (is.finite(stored_cost) && stored_cost > 0) stored_cost else
+    question_cost_for_n(question_number, schedule, fq$class_size)
+  scope_key <- fq$scope_key
+  if (!is.finite(stored_cost) || stored_cost <= 0)
+    db_exec(
+      "INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost)
+       VALUES(?,?,?)
+       ON CONFLICT(question_id,scope_key) DO UPDATE SET
+         unlock_cost=COALESCE(flex_question_scope_state.unlock_cost,excluded.unlock_cost);",
+      list(qid, scope_key, target))
+
+  funded <- tryCatch(as.numeric(db_query(
+    "SELECT COALESCE(SUM(amount),0) total
+     FROM flex_question_contributions WHERE question_id=? AND scope_key=?;",
+    list(qid, scope_key))$total[1] %||% 0),
+    error=function(e) 0)
+  remaining <- round_token_spend(max(0, target-funded))
+  if (remaining < TOKEN_SPEND_STEP) {
+    db_exec(
+      "INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost,unlocked_at)
+       VALUES(?,?,?,CURRENT_TIMESTAMP)
+       ON CONFLICT(question_id,scope_key) DO UPDATE SET
+         unlock_cost=COALESCE(flex_question_scope_state.unlock_cost,excluded.unlock_cost),
+         unlocked_at=COALESCE(flex_question_scope_state.unlocked_at,CURRENT_TIMESTAMP);",
+      list(qid, scope_key, target))
+    return(done("That question was just unlocked for the class.", "message", changed = TRUE))
+  }
+
+  bal <- token_balance_in_course(uid)
+  amount <- clamp_token_spend(requested, bal, remaining)
+  if (amount < TOKEN_SPEND_STEP) {
+    return(done("Not enough spendable tokens.", "error"))
+  }
+
+  lid <- token_credit(uid, name, -abs(amount), 0L, "flex_question_contribution", qid,
+                      note=sprintf("Public candidate question #%d", question_number))
+  db_exec(
+    "INSERT INTO flex_question_contributions(question_id,user_id,amount,ledger_id,scope_key)
+     VALUES(?,?,?,?,?);",
+    list(qid, uid, amount, as.integer(lid %||% NA_integer_), scope_key))
+  new_total <- round_token_spend(funded + amount)
+  unlocked_now <- new_total + TOKEN_SPEND_STEP / 2 >= target
+  if (unlocked_now)
+    db_exec(
+      "INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost,unlocked_at)
+       VALUES(?,?,?,CURRENT_TIMESTAMP)
+       ON CONFLICT(question_id,scope_key) DO UPDATE SET
+         unlock_cost=COALESCE(flex_question_scope_state.unlock_cost,excluded.unlock_cost),
+         unlocked_at=COALESCE(flex_question_scope_state.unlocked_at,CURRENT_TIMESTAMP);",
+      list(qid, scope_key, target))
+  done(if (unlocked_now)
+         sprintf("You contributed %s tokens. Question #%d is now public!", format(round(amount, 3), scientific = FALSE, trim = TRUE), question_number)
+       else
+         sprintf("You contributed %s tokens. %s remain.", format(round(amount, 3), scientific = FALSE, trim = TRUE),
+                 format(round(max(0, target-new_total), 3), scientific = FALSE, trim = TRUE)),
+       "message", changed = TRUE)
+}
+
 # ── Candidate Question Fund: reading its state ───────────────────────────────
 # Outside the Shiny server so the fast pages read the same state. `scope` is
 # the class being asked about: list(course, sections, scope_key). `setting`
@@ -9264,94 +9357,17 @@ server <- function(input, output, session) {
     rv$spend_mode <- NULL
   })
 
-  # Pay into one exam's fund. `exam_key` NULL means the first fund that still
-  # has a question to reveal, which is the only one when there is one exam.
+  # Pay into one exam's fund. The rule is fund_contribute(); this passes it
+  # the signed-in student and this session's class, and shows its answer.
   contribute_to_question_fund <- function(exam_key = NULL, requested_raw = input$flex_contribution) {
     req(rv$authed, rv$user_id)
     if (rv$is_demo) {
       showNotification("Demo mode — contributions are not saved.", type = "warning"); return()
     }
-    requested <- suppressWarnings(round_token_spend(requested_raw %||% 0))
-    if (!spending_enabled_for_scope()) { showNotification(spending_disabled_message, type = "warning"); return() }
-    if (!spend_option_enabled("flex_question")) { showNotification(spend_option_disabled_message("flex_question"), type = "warning"); return() }
-    if (!is.finite(requested) || requested < TOKEN_SPEND_STEP) {
-      showNotification("Enter a positive token amount.", type = "error"); return()
-    }
-
-    # Re-read shared state at commit time so a stale browser cannot fund an
-    # already-unlocked question.
-    funds <- flex_question_state()$funds
-    chosen <- if (is.null(exam_key)) Filter(function(fund) nrow(fund$next_question) > 0, funds)
-              else Filter(function(fund) identical(fund$exam_key, exam_key), funds)
-    if (!length(chosen) || !nrow(chosen[[1]]$next_question)) {
-      showNotification("All candidate questions are already unlocked.", type = "message"); return()
-    }
-    fq <- chosen[[1]]
-    schedule <- fq$schedule
-    qid <- as.integer(fq$next_question$id[1])
-    # The question's number within its own exam.
-    question_number <- fq$unlocked_n + 1L
-    stored_cost <- suppressWarnings(as.numeric(fq$next_question$unlock_cost[1]))
-    target <- if (is.finite(stored_cost) && stored_cost > 0) stored_cost else
-      question_cost_for_n(question_number, schedule, fq$class_size)
-    scope_key <- fq$scope_key
-    if (!is.finite(stored_cost) || stored_cost <= 0)
-      db_exec(
-        "INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost)
-         VALUES(?,?,?)
-         ON CONFLICT(question_id,scope_key) DO UPDATE SET
-           unlock_cost=COALESCE(flex_question_scope_state.unlock_cost,excluded.unlock_cost);",
-        list(qid, scope_key, target))
-
-    funded <- tryCatch(as.numeric(db_query(
-      "SELECT COALESCE(SUM(amount),0) total
-       FROM flex_question_contributions WHERE question_id=? AND scope_key=?;",
-      list(qid, scope_key))$total[1] %||% 0),
-      error=function(e) 0)
-    remaining <- round_token_spend(max(0, target-funded))
-    if (remaining < TOKEN_SPEND_STEP) {
-      db_exec(
-        "INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost,unlocked_at)
-         VALUES(?,?,?,CURRENT_TIMESTAMP)
-         ON CONFLICT(question_id,scope_key) DO UPDATE SET
-           unlock_cost=COALESCE(flex_question_scope_state.unlock_cost,excluded.unlock_cost),
-           unlocked_at=COALESCE(flex_question_scope_state.unlocked_at,CURRENT_TIMESTAMP);",
-        list(qid, scope_key, target))
-      rv$flex_ver <- rv$flex_ver + 1L
-      showNotification("That question was just unlocked for the class.", type="message"); return()
-    }
-
-    bal <- token_balance_in_course(rv$user_id)
-    amount <- clamp_token_spend(requested, bal, remaining)
-    if (amount < TOKEN_SPEND_STEP) {
-      showNotification("Not enough spendable tokens.", type = "error"); return()
-    }
-
-    lid <- token_debit(rv$user_id, rv$name, amount, "flex_question_contribution", qid,
-                       note=sprintf("Public candidate question #%d", question_number))
-    db_exec(
-      "INSERT INTO flex_question_contributions(question_id,user_id,amount,ledger_id,scope_key)
-       VALUES(?,?,?,?,?);",
-      list(qid, rv$user_id, amount, as.integer(lid %||% NA_integer_), scope_key))
-    new_total <- round_token_spend(funded + amount)
-    unlocked_now <- new_total + TOKEN_SPEND_STEP / 2 >= target
-    if (unlocked_now)
-      db_exec(
-        "INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost,unlocked_at)
-         VALUES(?,?,?,CURRENT_TIMESTAMP)
-         ON CONFLICT(question_id,scope_key) DO UPDATE SET
-           unlock_cost=COALESCE(flex_question_scope_state.unlock_cost,excluded.unlock_cost),
-           unlocked_at=COALESCE(flex_question_scope_state.unlocked_at,CURRENT_TIMESTAMP);",
-        list(qid, scope_key, target))
-    rv$flex_contrib_val <- NULL
-    rv$flex_ver <- rv$flex_ver + 1L
-    showNotification(
-      if (unlocked_now)
-        sprintf("You contributed %s tokens. Question #%d is now public!", fmt_token_amount(amount), question_number)
-      else
-        sprintf("You contributed %s tokens. %s remain.", fmt_token_amount(amount),
-                fmt_token_amount(max(0, target-new_total))),
-      type = "message")
+    outcome <- fund_contribute(rv$user_id, rv$name, flex_scope(), exam_key, requested_raw, get_scoped_setting)
+    if (isTRUE(outcome$changed)) rv$flex_ver <- rv$flex_ver + 1L
+    if (identical(outcome$type, "message") && isTRUE(outcome$changed) && grepl("^You contributed", outcome$message)) rv$flex_contrib_val <- NULL
+    showNotification(outcome$message, type = outcome$type)
   }
   observeEvent(input$submit_flex_contribution, contribute_to_question_fund())
   # Each further exam's Contribute button gets its own listener the first time
