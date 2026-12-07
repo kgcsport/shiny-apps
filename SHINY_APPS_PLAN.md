@@ -175,6 +175,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Decision Log
 
+- **2026-12-07** — Review Quiz offers an instructor-only slide view using the existing Class Job Market sign-in and the same quiz state as students. It shows the response count during voting and aggregate counts after reveal.
+
 - **2026-12-07** — PS6 and PS6 corrections activate when the Shiny app starts with the published PS6 defaults. The one-time upgrade enables the existing Worker-mapped products and fills their verified deadlines. Later instructor changes to availability persist. The extension editor keeps a timed deadline when its displayed date stays the same.
 
 - **2026-12-07** — Class Job Market accepts the final policy brief as a team PDF. Any team member may submit a version. The latest confirmed upload appears in the existing grading workspace, and the assignment archive copies each version into the team's Google Drive folder.
@@ -667,6 +669,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-07** — Added embedded previous, next, and reveal controls and verified instructor permissions, vote visibility, and navigation with `tests/smoke-review-quiz-payout.R`.
 
 - **2026-12-07 (Codex)** — Repaired the shared extension Edit dialog and added the PS6 activation upgrade. The default-product, schedule/editor, checkout, refund, and Class Job Market smoke tests passed. On staging image `8bc799bcb0a1`, both products appeared in the student Spend tab after startup against the prior release's database. The instructor opened all six Edit dialogs and saved changes to the corrections product without losing its deadline time.
 

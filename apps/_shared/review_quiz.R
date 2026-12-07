@@ -42,7 +42,7 @@ QUESTIONS_DEFAULT <- list(
     text    = "Real GDP per capita grew from $8,000 to $16,000 over 20 years. Using the Rule of 70, what annual growth rate does this imply?",
     opts    = c(A = "1.75%", B = "2.5%", C = "3.5%", D = "5%"),
     correct = "C",
-    explain = "GDP doubled in 20 years → g ≈ 70/20 = 3.5%. CAGR formula confirms: (16/8)^(1/20) − 1 = 2^0.05 − 1 ≈ 3.5%."
+    explain = "GDP doubled in 20 years. The Rule of 70 gives about 3.5% per year (70 ÷ 20). The exact compound annual growth rate is about 3.53%."
   ),
   list(
     num     = 5L,

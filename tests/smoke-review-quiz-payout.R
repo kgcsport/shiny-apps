@@ -106,5 +106,32 @@ as_bert(alias_input = "  Bertie ", save_alias_btn = 1L)
 stopifnot(identical(quiz_env$db_query("SELECT alias FROM quiz_aliases WHERE user_id='bert';")$alias, "Bertie"),
           "Bertie" %in% quiz_env$get_scores()$display_name)
 
+slide_session <- function() {
+  session <- shiny::MockShinySession$new()
+  session$clientData <- list(url_search = "?view=slide")
+  session
+}
+quiz_env$db_exec("UPDATE quiz_state SET current_q=1, revealed=0 WHERE id=1;")
+shiny::testServer(quiz_env$server, session = slide_session(), {
+  session$setInputs(auth_cookie = "shared-session-smoke", next_btn = 1L, reveal_btn = 1L)
+  stopifnot(grepl("Instructor access is required", output$app_ui$html, fixed = TRUE),
+            quiz_env$get_state()$current_q == 1L, quiz_env$get_state()$revealed == 0L)
+})
+
+quiz_env$db_exec("INSERT INTO arcade_sessions(token,user_id,expires_at)
+                  VALUES('admin-session-smoke','admin',datetime('now','+1 day'));")
+shiny::testServer(quiz_env$server, session = slide_session(), {
+  session$setInputs(auth_cookie = "admin-session-smoke")
+  stopifnot(grepl("Question 1", output$slide_question$html, fixed = TRUE),
+            identical(output$slide_votes, "2 submitted"))
+  session$setInputs(reveal_btn = 1L)
+  session$elapse(2100)
+  stopifnot(grepl("A: 2", output$slide_votes, fixed = TRUE))
+  session$setInputs(next_btn = 1L)
+  session$elapse(2100)
+  stopifnot(grepl("Question 2", output$slide_question$html, fixed = TRUE),
+            identical(output$slide_votes, "2 submitted"), quiz_env$get_state()$revealed == 0L)
+})
+
 if (!is.null(quiz_env$conn) && DBI::dbIsValid(quiz_env$conn)) DBI::dbDisconnect(quiz_env$conn)
 cat("review-quiz payout smoke test passed\n")

@@ -244,6 +244,10 @@ quiz_css <- HTML("
   .score-chip { background:#641A2B; color:#fff; border-radius:12px;
                 padding:3px 12px; font-size:0.9em; font-weight:600; margin-right:10px; }
   .big-count  { font-size:3em; font-weight:700; color:#951829; line-height:1; }
+  .slide-quiz { max-width: 930px; margin: 16px auto; font-size: 17px; }
+  .slide-quiz-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .slide-quiz-options li { margin-bottom: 7px; }
+  .slide-quiz-correct { color: #155724; font-weight: bold; }
 ")
 
 shared_auth_js <- tags$script(HTML("
@@ -272,7 +276,7 @@ shared_auth_js <- tags$script(HTML("
 login_ui <- function(msg = NULL) {
   fluidPage(
     tags$head(tags$style(quiz_css)),
-    titlePanel("Midterm 2 Review Quiz"),
+    titlePanel("Review Quiz"),
     if (!is.null(msg)) div(style = "color:#b00020; font-weight:bold; margin-bottom:10px;", msg),
     div(style = "max-width:420px;",
       tags$p("Checking your Class Job Market sign-in…"),
@@ -302,8 +306,25 @@ server <- function(input, output, session) {
 
   output$demo_banner <- renderUI(demo_banner_ui(.is_demo, rv$is_admin))
 
+  slide_view <- reactive({
+    query <- parseQueryString(session$clientData$url_search %||% "")
+    identical(query$view, "slide")
+  })
+
   # ── Auth ────────────────────────────────────────────────────────────────────
   output$app_ui <- renderUI({
+    if (slide_view()) {
+      if (!rv$authed) return(div(class = "slide-quiz",
+        tags$p("Sign in with your instructor account to control the quiz."),
+        tags$a(href = "../class-job-market/", target = "_blank", rel = "noopener", "Sign in"),
+        " · ", tags$a(href = "?view=slide", "Reload after signing in")
+      ))
+      if (!rv$is_admin) return(div(class = "slide-quiz",
+        tags$p("Instructor access is required."),
+        tags$a(href = "./", target = "_blank", rel = "noopener", "Open the student quiz")
+      ))
+      return(uiOutput("slide_question"))
+    }
     if (!rv$authed) return(login_ui())
 
     tabs <- list(
@@ -337,6 +358,7 @@ server <- function(input, output, session) {
     if (rv$authed || .is_demo) return()
     row <- lookup_shared_session(input$auth_cookie %||% "", query = db_query)
     if (!nrow(row) || isTRUE(as.integer(row$active[1] %||% 1L) == 0L)) {
+      if (slide_view()) return()
       if (!rv$auth_redirected) {
         rv$auth_redirected <- TRUE
         session$sendCustomMessage("redirect_to_job_market", list(
@@ -351,8 +373,8 @@ server <- function(input, output, session) {
   # ── Reactive polls ───────────────────────────────────────────────────────────
   # Poll every 2000ms: quiz state changes when instructor reveals/advances.
   state_r <- reactivePoll(2000, session,
-    checkFunc  = function() db_query("SELECT updated_at FROM quiz_state WHERE id=1;")$updated_at[1],
-    valueFunc  = get_state
+    checkFunc  = function() review_quiz_state(db_query),
+    valueFunc  = function() review_quiz_state(db_query)
   )
 
   # Poll every 2000ms: student responses during live review.
@@ -365,9 +387,51 @@ server <- function(input, output, session) {
 
   # Poll every 5000ms: question bank changes only on admin upload/edit.
   questions_r <- reactivePoll(5000, session,
-    checkFunc = function() db_query("SELECT COUNT(*) n FROM quiz_questions;")$n[1],
+    checkFunc = function() db_query("SELECT * FROM quiz_questions ORDER BY q_num;"),
     valueFunc = load_questions
   )
+
+  output$slide_question <- renderUI({
+    req(rv$is_admin, slide_view())
+    qs <- state_r()
+    questions <- questions_r()
+    qnum <- as.integer(qs$current_q[1])
+    req(qnum >= 1L, qnum <= length(questions))
+    q <- questions[[qnum]]
+    revealed <- isTRUE(as.logical(qs$revealed[1]))
+    div(class = "slide-quiz",
+      div(class = "slide-quiz-controls",
+        actionButton("prev_btn", "Previous", disabled = if (qnum == 1L) "disabled"),
+        actionButton("next_btn", "Next", disabled = if (qnum == length(questions)) "disabled"),
+        actionButton("reveal_btn", if (revealed) "Hide answer" else "Reveal answer",
+                     class = "btn-primary")
+      ),
+      tags$h3(sprintf("%d / %d · %s", qnum, length(questions), q$topic)),
+      if (isTRUE(as.logical(qs$self_paced[1]))) tags$p("Self-paced mode is on."),
+      tags$p(class = "q-text", q$text),
+      tags$ol(type = "A", class = "slide-quiz-options", lapply(names(q$opts), function(letter) {
+        tags$li(class = if (revealed && letter == q$correct) "slide-quiz-correct",
+                q$opts[[letter]])
+      })),
+      textOutput("slide_votes"),
+      if (revealed && nzchar(q$explain)) tags$p(class = "explain-box", q$explain)
+    )
+  })
+
+  output$slide_votes <- renderText({
+    req(rv$is_admin, slide_view())
+    invalidateLater(1500, session)
+    qs <- review_quiz_state(db_query)
+    # Keep votes paired with the question currently rendered in the frame.
+    req(identical(qs, state_r()))
+    votes <- db_query("SELECT answer, COUNT(*) AS n FROM quiz_responses
+                       WHERE q_num=? GROUP BY answer;", list(qs$current_q[1]))
+    total <- sprintf("%d submitted", sum(votes$n))
+    if (!isTRUE(as.logical(qs$revealed[1]))) return(total)
+    counts <- setNames(integer(4), LETTERS[1:4])
+    counts[votes$answer] <- votes$n
+    paste(c(total, sprintf("%s: %d", names(counts), counts)), collapse = "  ·  ")
+  })
 
   # Poll every 5000ms: pending student question submissions for admin review.
   submissions_r <- reactivePoll(5000, session,
@@ -897,13 +961,13 @@ server <- function(input, output, session) {
 
   observeEvent(input$reveal_btn, {
     req(rv$is_admin)
-    rev <- as.logical(isolate(state_r())$revealed[1])
+    rev <- as.logical(review_quiz_state(db_query)$revealed[1])
     set_state("revealed", if (rev) 0L else 1L)
   })
 
   observeEvent(input$next_btn, {
     req(rv$is_admin)
-    qs <- isolate(state_r())
+    qs <- review_quiz_state(db_query)
     if (qs$current_q[1] < length(questions_r()))
       db_exec("UPDATE quiz_state SET current_q=current_q+1, revealed=0,
                updated_at=CURRENT_TIMESTAMP WHERE id=1;")
@@ -919,7 +983,7 @@ server <- function(input, output, session) {
 
   observeEvent(input$prev_btn, {
     req(rv$is_admin)
-    qs <- isolate(state_r())
+    qs <- review_quiz_state(db_query)
     if (qs$current_q[1] > 1L)
       db_exec("UPDATE quiz_state SET current_q=current_q-1, revealed=0,
                updated_at=CURRENT_TIMESTAMP WHERE id=1;")
