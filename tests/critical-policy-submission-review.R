@@ -32,6 +32,23 @@ test_that("instructor grading surfaces show the team's submitted policy work", {
 
   app <- new.env(parent=globalenv())
   suppressWarnings(source(app_file, local=app))
+  policy_brief_fixture <- new.env(parent=emptyenv())
+  app$assignment_review_configured <- function() TRUE
+  app$assignment_policy_brief <- function(scope, upload=NULL, upload_id=NULL, file=NULL, receipt=NULL) {
+    expect_identical(scope$term, "2026-fall")
+    expect_identical(scope$course, "ECON 342")
+    expect_identical(scope$team, "Review Team")
+    if (!is.null(upload)) {
+      expect_identical(scope$uploader, "review-alice")
+      expect_match(upload_id, "^[a-f0-9]{64}$")
+      policy_brief_fixture$submission <- list(filename=upload$name, receipt=strrep("a", 64),
+                                submittedAt="2026-12-07T15:00:00.000Z",
+                                driveFolderId="review-drive-folder")
+      policy_brief_fixture$pdf <- readBin(upload$datapath, "raw", n=upload$size)
+    }
+    if (!is.null(file)) return(writeBin(policy_brief_fixture$pdf, file))
+    policy_brief_fixture$submission
+  }
   on.exit(suppressWarnings(try(
     if (!is.null(app$conn) && DBI::dbIsValid(app$conn)) DBI::dbDisconnect(app$conn),
     silent=TRUE)), add=TRUE)
@@ -66,6 +83,37 @@ test_that("instructor grading surfaces show the team's submitted policy work", {
     "Take-up under automatic enrollment remains uncertain."
   )
 
+  pdf_file <- file.path(fixture_dir, "final.pdf")
+  grDevices::pdf(pdf_file)
+  graphics::plot.new()
+  grDevices::dev.off()
+  shiny::testServer(app$server, {
+    rv$authed <- TRUE
+    rv$user_id <- "review-alice"
+    rv$course <- rv$active_course <- "ECON 342"
+    rv$section <- rv$active_sections <- "A"
+    session$setInputs(arc_tabs="Policy Brief")
+    expect_match(output$policy_brief_tab$html, "Submit PDF", fixed=TRUE)
+    expect_match(output$policy_student_brief_status$html, "No final brief PDF", fixed=TRUE)
+    session$setInputs(final_policy_brief_file=data.frame(
+      name="final.txt", size=file.info(pdf_file)$size, datapath=pdf_file))
+    session$setInputs(submit_policy_brief_btn=1)
+    expect_null(policy_brief_fixture$submission)
+    session$setInputs(final_policy_brief_file=data.frame(
+      name="Team Final.pdf", size=file.info(pdf_file)$size, datapath=pdf_file))
+    session$setInputs(submit_policy_brief_btn=2)
+    expect_match(output$policy_student_brief_status$html, "Team Final.pdf", fixed=TRUE)
+    expect_no_match(output$policy_student_brief_status$html, "drive.google.com", fixed=TRUE)
+    expect_identical(readBin(output$policy_student_brief_pdf, "raw", n=file.info(pdf_file)$size),
+                     policy_brief_fixture$pdf)
+    rv$user_id <- "review-bob"
+    session$flushReact()
+    expect_match(output$policy_student_brief_status$html, "Team Final.pdf", fixed=TRUE)
+    rv$impersonating <- TRUE
+    session$setInputs(submit_policy_brief_btn=3)
+    expect_match(output$policy_student_brief_status$html, "unavailable", fixed=TRUE)
+  })
+
   shiny::testServer(app$server, {
     rv$authed <- TRUE
     rv$is_admin <- TRUE
@@ -96,6 +144,7 @@ test_that("instructor grading surfaces show the team's submitted policy work", {
                       review_html, fixed=TRUE))
     expect_false(grepl("policy_topic_status", review_html, fixed=TRUE))
     expect_false(grepl("save_policy_topic_review_btn", review_html, fixed=TRUE))
+    expect_match(output$policy_review_brief_status$html, "Team Final.pdf", fixed=TRUE)
 
     session$setInputs(policy_rubric_component="question")
     session$flushReact()
@@ -128,8 +177,13 @@ test_that("instructor grading surfaces show the team's submitted policy work", {
     session$setInputs(policy_rubric_component="brief")
     session$flushReact()
     brief_html <- paste(as.character(output$config_panel), collapse="")
-    expect_true(grepl("No written-brief submission is stored in this app yet.",
-                      brief_html, fixed=TRUE))
+    expect_match(brief_html, "Written policy brief", fixed=TRUE)
+    expect_match(output$policy_grader_brief_status$html, "Open team folder in Google Drive", fixed=TRUE)
+    expect_identical(readBin(output$policy_grader_brief_pdf, "raw", n=file.info(pdf_file)$size),
+                     policy_brief_fixture$pdf)
+    rv$active_sections <- character(0)
+    session$flushReact()
+    expect_match(output$policy_grader_brief_status$html, "unavailable", fixed=TRUE)
   })
 })
 

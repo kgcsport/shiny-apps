@@ -131,6 +131,33 @@ assignment_review_gradebook_export <- function() {
   assignment_review_get("/api/admin/review/gradebook-export")
 }
 
+# The Shiny server supplies the authenticated scope for policy brief requests.
+assignment_policy_brief <- function(scope, upload=NULL, upload_id=NULL, file=NULL, receipt=NULL) {
+  path <- if (is.null(file)) "/api/admin/policy-briefs" else "/api/admin/policy-briefs/pdf"
+  request <- httr2::request(paste0(ASSIGNMENT_API_ORIGIN, path)) |>
+    httr2::req_headers(Authorization=paste("Bearer", ASSIGNMENT_ADMIN_TOKEN)) |>
+    httr2::req_url_query(term=scope$term, course=scope$course, team=scope$team, receipt=receipt) |>
+    httr2::req_options(followlocation=FALSE) |>
+    httr2::req_timeout(25)
+  if (!is.null(upload)) {
+    request <- request |>
+      httr2::req_headers(
+        "X-Policy-Uploader"=utils::URLencode(scope$uploader, reserved=TRUE, repeated=TRUE),
+        "X-Policy-Filename"=utils::URLencode(upload$name, reserved=TRUE, repeated=TRUE),
+        "X-Policy-Upload-Id"=upload_id
+      ) |>
+      httr2::req_body_file(upload$datapath, type="application/pdf")
+  }
+  response <- httr2::req_perform(request, path=file)
+  if (httr2::resp_status(response) != 200L) stop("Unexpected policy brief response")
+  if (!is.null(file)) {
+    if (!identical(httr2::resp_content_type(response), "application/pdf"))
+      stop("Policy brief download is unavailable")
+    return(invisible(NULL))
+  }
+  httr2::resp_body_json(response)$submission
+}
+
 worker_gradebook_pct <- function(row, policy) {
   pct <- suppressWarnings(as.numeric(row$gradePct[1] %||% NA_real_))
   # An instructor can set a final grade independently of student submission.

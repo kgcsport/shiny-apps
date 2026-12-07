@@ -175,6 +175,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Decision Log
 
+- **2026-12-07** — Class Job Market accepts the final policy brief as a team PDF. Any team member may submit a version. The latest confirmed upload appears in the existing grading workspace, and the assignment archive copies each version into the team's Google Drive folder.
+
 - **2026-12-06** — Import an explicit Cloudflare instructor grade as the final percentage, including zero and scores entered before the student submits corrections. The manual and scheduled imports share this rule. Ordinary self-grades continue to use the configured grading policy. Course and roster matching, excluded items, and Classroom Economy grade protections still apply. The Sync selected picker sends the stored gradebook key, so a renamed item remains selectable.
 
 - **2026-12-06 — Candidate Question Fund replacement contract.** Append, activation, pricing, and funding remain available. Replacement archives unused candidates for the uploaded course, exam, and section. Individual removal is recoverable through the archive view. Verify inactive duplicates disappear, other scopes and funded candidates are preserved, activation excludes removed rows, restoration works, and a failed upload rolls back.
@@ -663,6 +665,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-07 (Codex)** — Added team PDF submission, receipts, instructor download, and the Drive folder link. The focused policy-submission regression and all 22 Docker build suites passed. A browser walkthrough on local image `4277c762c1b1` verified submission, teammate visibility, instructor download, the simulated Drive folder link, and release of rubric feedback to a teammate. Production promotion remains pending.
 
 - **2026-12-06** — Put Select and Skip radio buttons on each Exam questions row. Bulk actions still accept multiple selected rows, and reordering follows selection order.
 
@@ -1296,6 +1300,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-11-30 (Codex)** — Removed the mistaken Review Quiz short-answer tab/uploader and its test, added rich ZIP import and instructor previews to the existing Candidate Question Fund, and added an end-to-end regression for inactive review, activation, table/graph reveal, and answer-key exclusion. The original Review Quiz payout smoke and Candidate Question Fund regression still pass.
 
 ## Next actions
+
+Stage the final policy brief upload with the companion assignment Worker change. Verify a team upload, an instructor download, and the Google Drive folder before promoting.
 
 Publish a release image with the grade sync fix, verify the correction in deployment staging, then promote that image and confirm the live grade using Sync selected.
 

@@ -365,7 +365,7 @@ policy_progress_responses_ui <- function(progress_row=data.frame()) {
 }
 
 policy_component_submission_ui <- function(component, topic_row=data.frame(),
-                                           progress_row=data.frame()) {
+                                           progress_row=data.frame(), brief_ui=NULL) {
   component <- as.character(component %||% "")
   div(class="policy-rubric-card",
     tags$h5("Student submission"),
@@ -385,8 +385,7 @@ policy_component_submission_ui <- function(component, topic_row=data.frame(),
     ),
     if (identical(component, "brief")) tagList(
       tags$h6(style="font-weight:700;", "Written policy brief"),
-      tags$p(style="color:#777;",
-             "No written-brief submission is stored in this app yet. Use this rubric once the brief is available through the assigned submission channel.")
+      brief_ui
     )
   )
 }
@@ -9735,6 +9734,123 @@ server <- function(input, output, session) {
   })
 
   # ── Policy Brief tab ─────────────────────────────────────────────────────────
+  policy_brief_available <- function() {
+    !.sandbox && isTRUE(rv$authed) && !isTRUE(rv$is_demo) &&
+      !isTRUE(rv$impersonating) && assignment_review_configured()
+  }
+
+  policy_student_brief_scope <- function() {
+    if (!policy_brief_available() || isTRUE(rv$is_admin)) return(NULL)
+    course <- scoped_course()
+    if (!nzchar(course)) return(NULL)
+    rows <- db_query(
+      "SELECT p.policy_team, u.course FROM policy_group_assignments p
+       JOIN users u ON LOWER(u.user_id)=LOWER(p.user_id)
+       WHERE LOWER(u.user_id)=LOWER(?) AND LOWER(u.course)=LOWER(?)
+         AND COALESCE(u.active,1)=1 AND COALESCE(u.is_admin,0)=0 AND COALESCE(u.is_demo,0)=0;",
+      list(rv$user_id, course))
+    if (!nrow(rows) || !nzchar(trimws(rows$policy_team[1] %||% ""))) return(NULL)
+    list(term=current_term(), course=rows$course[1], team=rows$policy_team[1],
+         uploader=rv$user_id)
+  }
+
+  policy_admin_brief_scope <- function(team) {
+    if (!policy_brief_available() || !isTRUE(rv$is_admin)) return(NULL)
+    course <- scoped_course()
+    sections <- scoped_sections()
+    if (!nzchar(course) || !length(sections)) return(NULL)
+    rows <- db_query(
+      "SELECT DISTINCT u.course, u.section, p.policy_team FROM policy_group_assignments p
+       JOIN users u ON LOWER(u.user_id)=LOWER(p.user_id)
+       WHERE LOWER(u.course)=LOWER(?) AND COALESCE(u.active,1)=1
+         AND COALESCE(u.is_admin,0)=0 AND COALESCE(u.is_demo,0)=0
+       ORDER BY p.policy_team;", list(course))
+    teams <- unique(nonempty_values(rows$policy_team[norm_key(rows$section) %in% norm_key(sections)]))
+    if (!length(teams)) return(NULL)
+    selected <- team %||% teams[1]
+    if (!selected %in% teams) return(NULL)
+    list(term=current_term(), course=course, team=selected)
+  }
+
+  policy_brief_refresh <- reactiveVal(0L)
+  policy_brief_panel <- function(scope, download_id=NULL, instructor=FALSE) {
+    if (is.null(scope)) return(tags$p("Final brief submissions are unavailable in this view."))
+    policy_brief_refresh()
+    result <- tryCatch(list(ok=TRUE, submission=assignment_policy_brief(scope)),
+                       error=function(e) list(ok=FALSE))
+    if (!result$ok) return(tags$p("Could not load the submission status. Use Refresh status to retry."))
+    brief <- result$submission
+    if (is.null(brief)) return(tags$p("No final brief PDF submitted yet."))
+    submitted <- as.POSIXct(brief$submittedAt, format="%Y-%m-%dT%H:%M:%OS", tz="UTC")
+    folder <- brief$driveFolderId %||% ""
+    tagList(
+      tags$p(tags$strong(brief$filename), " · Submitted ",
+             format(submitted, "%b %d, %Y at %I:%M %p %Z", tz="America/New_York"),
+             " · Receipt ", substr(brief$receipt, 1, 12)),
+      if (!is.null(download_id)) downloadButton(download_id, "Download latest PDF"),
+      if (instructor && grepl("^[A-Za-z0-9_-]+$", folder))
+        tags$p(tags$a(href=paste0("https://drive.google.com/drive/folders/", folder),
+                      target="_blank", rel="noopener", "Open team folder in Google Drive"))
+      else if (instructor) tags$p("Google Drive copy pending the scheduled archive.")
+    )
+  }
+  output$policy_student_brief_status <- renderUI({
+    policy_brief_panel(policy_student_brief_scope(), "policy_student_brief_pdf")
+  })
+  output$policy_review_brief_status <- renderUI({
+    policy_brief_panel(policy_admin_brief_scope(input$policy_admin_team), instructor=TRUE)
+  })
+  grader_brief_scope <- function() {
+    req(identical(input$policy_rubric_component, "brief"))
+    policy_admin_brief_scope(input$policy_rubric_team %||% rv$policy_grader_team)
+  }
+  output$policy_grader_brief_status <- renderUI({
+    policy_brief_panel(grader_brief_scope(), "policy_grader_brief_pdf", instructor=TRUE)
+  })
+  policy_brief_download <- function(scope_for_view) {
+    downloadHandler(filename="final-policy-brief.pdf", contentType="application/pdf",
+      content=function(file) {
+        scope <- scope_for_view()
+        req(!is.null(scope))
+        assignment_policy_brief(scope, file=file)
+      })
+  }
+  output$policy_student_brief_pdf <- policy_brief_download(policy_student_brief_scope)
+  output$policy_grader_brief_pdf <- policy_brief_download(grader_brief_scope)
+
+  observeEvent(list(input$refresh_student_brief, input$refresh_review_brief, input$refresh_grader_brief), {
+    policy_brief_refresh(policy_brief_refresh() + 1L)
+  }, ignoreInit=TRUE)
+
+  # Shiny creates the file metadata after its upload completes. Ignore values
+  # supplied directly as browser inputs, which cannot vouch for a server path.
+  browser_brief_file <- NULL
+  session$onInputReceived(function(data) {
+    if ("final_policy_brief_file" %in% names(data))
+      browser_brief_file <<- data$final_policy_brief_file
+  })
+
+  observeEvent(input$submit_policy_brief_btn, {
+    scope <- policy_student_brief_scope()
+    req(!is.null(scope))
+    upload <- input$final_policy_brief_file
+    if (!is.data.frame(upload) || identical(upload, browser_brief_file) || nrow(upload) != 1L ||
+        !grepl("\\.pdf$", upload$name, ignore.case=TRUE) || !file.exists(upload$datapath) ||
+        file.size(upload$datapath) > 5 * 1024^2) {
+      showNotification("Choose a PDF no larger than 5 MB.", type="error")
+      return()
+    }
+    upload_id <- digest::digest(list(session$token, upload$datapath), algo="sha256")
+    brief <- tryCatch(assignment_policy_brief(scope, upload, upload_id), error=function(e) NULL)
+    if (is.null(brief)) {
+      showNotification("The PDF could not be confirmed. Check that it opens as a PDF, then try again.",
+                       type="error")
+      return()
+    }
+    policy_brief_refresh(policy_brief_refresh() + 1L)
+    showNotification("Final brief submitted for your team.", type="message")
+  })
+
   output$policy_brief_tab <- renderUI({
     req(rv$authed)
     rv$policy_ver
@@ -9815,6 +9931,10 @@ server <- function(input, output, session) {
           tags$p(style="color:#777;font-size:.84rem;margin-bottom:0;",
                  paste("Final brief submission is due", final_brief_due_label, ".")),
           policy_component_submission_ui("progress", tr, progress_report),
+          policy_component_submission_ui("brief", brief_ui=tagList(
+            uiOutput("policy_review_brief_status"),
+            actionButton("refresh_review_brief", "Refresh status", class="btn btn-sm btn-outline-secondary")
+          )),
           actionButton("policy_admin_open_grader_btn", "Open grading workspace",
                        class="btn btn-primary")
         ),
@@ -9853,6 +9973,16 @@ server <- function(input, output, session) {
         if (nrow(members)) tags$p(tags$strong("Group: "), paste(members$display_name, collapse=", ")),
         tags$p(style="color:#777;font-size:.84rem;margin-bottom:0;",
                paste("Final brief submission is due", final_brief_due_label, "."))),
+      div(class="today-card",
+        tags$h5("Final written brief"),
+        if (!is.null(policy_student_brief_scope())) tagList(
+          tags$p("Submit one PDF per team. A new upload becomes the team's current submission."),
+          fileInput("final_policy_brief_file", "Final brief PDF (up to 5 MB)", accept=".pdf"),
+          actionButton("submit_policy_brief_btn", "Submit PDF", class="btn btn-primary"),
+          actionButton("refresh_student_brief", "Refresh status", class="btn btn-sm btn-outline-secondary")
+        ),
+        uiOutput("policy_student_brief_status")
+      ),
       uiOutput("account_policy_feedback")
     )
   })
@@ -15362,7 +15492,10 @@ server <- function(input, output, session) {
           if (nzchar(member_names))
             tags$p(tags$strong("Team members: "), member_names),
           policy_component_submission_ui(selected_component, topic_row,
-                                         progress_report),
+                                         progress_report, brief_ui=tagList(
+            uiOutput("policy_grader_brief_status"),
+            actionButton("refresh_grader_brief", "Refresh status", class="btn btn-sm btn-outline-secondary")
+          )),
           status_ui,
           criterion_cards,
           fluidRow(
