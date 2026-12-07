@@ -718,12 +718,14 @@ if (nrow(canonical_problem_set_rows)) {
 }
 # Each extension product has one Worker target. Ensure upcoming numbered problem
 # sets have distinct products for the assignment deadline and for corrections.
-# PS6 is preconfigured but deliberately inactive until its corresponding Worker
-# assignment is published; an active purchase must never target a 404 route.
+# PS6 is published in the assignment portal. Keep its exact UTC deadlines so
+# submission purchases made after the cutoff go to instructor approval.
 default_extension_worker_assignments <- list(
   `4` = list(id = "econ342-2026-ps04", active = TRUE),
   `5` = list(id = "econ342-2026-ps05", active = TRUE),
-  `6` = list(id = "econ342-2026-ps06", active = FALSE)
+  `6` = list(id = "econ342-2026-ps06", active = TRUE,
+             due = "2026-12-07 16:00:00", solutions = "2026-12-07 16:05:00",
+             grading_due = "2026-12-11 22:00:00")
 )
 problem_set_number <- function(label) {
   hit <- regexec("(?:problem\\s*set|ps)\\s*([0-9]+)", as.character(label %||% ""), ignore.case=TRUE, perl=TRUE)
@@ -738,7 +740,9 @@ ensure_default_extension_products <- function() {
     hits <- if (nrow(rows)) which(vapply(rows$name, problem_set_number, integer(1)) == number) else integer(0)
     sub_hits <- hits[tolower(as.character(rows$extension_target[hits] %||% character(0))) == "submission"]
     if (!length(sub_hits)) {
-      db_exec("INSERT INTO problem_sets(name,original_deadline,solutions_posted_at,active,cloudflare_assignment_id,extension_target) VALUES(?,?,?,?,?,'submission');", list(paste0("PS", number), NA_character_, NA_character_, available, worker_assignment$id))
+      db_exec("INSERT INTO problem_sets(name,original_deadline,solutions_posted_at,active,cloudflare_assignment_id,extension_target) VALUES(?,?,?,?,?,'submission');",
+              list(paste0("PS", number), worker_assignment$due %||% NA_character_,
+                   worker_assignment$solutions %||% NA_character_, available, worker_assignment$id))
       rows <- db_query("SELECT id,name,original_deadline,solutions_posted_at,cloudflare_assignment_id,COALESCE(extension_target,'submission') AS extension_target,active FROM problem_sets;")
       hits <- which(vapply(rows$name, problem_set_number, integer(1)) == number)
       sub_hits <- hits[tolower(as.character(rows$extension_target[hits] %||% character(0))) == "submission"]
@@ -750,6 +754,8 @@ ensure_default_extension_products <- function() {
       if (!nzchar(correction_deadline)) correction_deadline <- as.character(source_row$original_deadline[1] %||% "")
       cloudflare_id <- trimws(as.character(source_row$cloudflare_assignment_id[1] %||% ""))
       if (!nzchar(cloudflare_id)) cloudflare_id <- worker_assignment$id
+      if (identical(cloudflare_id, worker_assignment$id))
+        correction_deadline <- worker_assignment$grading_due %||% correction_deadline
       db_exec("INSERT INTO problem_sets(name,original_deadline,solutions_posted_at,active,cloudflare_assignment_id,extension_target) VALUES(?,?,?,?,?,'self_grading');", list(paste0("PS", number, " corrections"), if (nzchar(correction_deadline)) correction_deadline else NA_character_, source_row$solutions_posted_at[1] %||% NA_character_, available, cloudflare_id))
     }
   }
@@ -769,6 +775,35 @@ repair_correction_extension_targets <- function() {
   invisible(NULL)
 }
 repair_correction_extension_targets()
+
+# Existing databases seeded these canonical products as inactive before PS6 was
+# published. Apply the transition once so a later instructor pause persists.
+activate_published_ps6_products <- function() {
+  con <- get_con()
+  ps6 <- default_extension_worker_assignments[["6"]]
+  DBI::dbWithTransaction(con, {
+    claimed <- DBI::dbExecute(con,
+      "INSERT OR IGNORE INTO arcade_config(key,value)
+       VALUES('ps06_extension_products_published','1');")
+    if (claimed == 1L) {
+      for (target in c("submission", "self_grading")) {
+        deadline <- if (target == "submission") ps6$due else ps6$grading_due
+        name <- if (target == "submission") "PS6" else "PS6 corrections"
+        DBI::dbExecute(con,
+          "UPDATE problem_sets SET active=1,
+             original_deadline=CASE WHEN TRIM(COALESCE(original_deadline,'')) IN ('',?)
+                                    THEN ? ELSE original_deadline END,
+             solutions_posted_at=CASE WHEN TRIM(COALESCE(solutions_posted_at,'')) IN ('',?)
+                                      THEN ? ELSE solutions_posted_at END
+           WHERE id=(SELECT id FROM problem_sets WHERE cloudflare_assignment_id=? AND extension_target=?
+                     ORDER BY COALESCE(active,1) DESC, LOWER(TRIM(name))=LOWER(?) DESC, id LIMIT 1);",
+          params=list(substr(deadline, 1, 10), deadline, substr(ps6$solutions, 1, 10),
+                      ps6$solutions, ps6$id, target, name))
+      }
+    }
+  })
+}
+activate_published_ps6_products()
 
 source(file.path(dirname(shared_sqlite), "assignment_extensions.R"), local = TRUE)
 # Price War's tables and student moves, so the fast student page can play it.
@@ -5100,10 +5135,16 @@ problem_set_schedule_updates <- function(products, schedules) {
   out <- products[keep, c("id", "extension_target"), drop=FALSE]
   schedule <- schedules[matched[keep], , drop=FALSE]
   self_grading <- tolower(trimws(as.character(out$extension_target))) == "self_grading"
-  out$original_deadline <- ifelse(self_grading,
-    vapply(schedule$grading_due_at, worker_schedule_date, character(1)),
-    vapply(schedule$due_at, worker_schedule_date, character(1)))
-  out$solutions_posted_at <- vapply(schedule$solutions_at, worker_schedule_date, character(1))
+  date_for_product <- function(value, previous) {
+    dates <- vapply(value, worker_schedule_date, character(1))
+    keep_time <- grepl("^[0-9-]{10} [0-9:]{8}$", previous) &
+      grepl("^[0-9-]{10}T[0-9:]{8}(\\.[0-9]+)?Z$", value)
+    dates[keep_time] <- sub("T", " ", substr(value[keep_time], 1, 19), fixed=TRUE)
+    dates
+  }
+  out$original_deadline <- date_for_product(ifelse(self_grading, schedule$grading_due_at, schedule$due_at),
+                                            products$original_deadline[keep] %||% "")
+  out$solutions_posted_at <- date_for_product(schedule$solutions_at, products$solutions_posted_at[keep] %||% "")
   out <- out[nzchar(out$original_deadline), , drop=FALSE]
   rownames(out) <- NULL
   out
@@ -5113,7 +5154,8 @@ refresh_problem_set_schedules <- function() {
   if (!assignment_review_configured())
     stop("The assignment portal token is not configured.")
   schedules <- account_worker_schedules(assignment_review_assignments())
-  products <- db_query("SELECT id,cloudflare_assignment_id,COALESCE(extension_target,'submission') AS extension_target FROM problem_sets;")
+  products <- db_query("SELECT id,cloudflare_assignment_id,original_deadline,solutions_posted_at,
+                              COALESCE(extension_target,'submission') AS extension_target FROM problem_sets;")
   updates <- problem_set_schedule_updates(products, schedules)
   if (nrow(updates)) for (i in seq_len(nrow(updates))) {
     db_exec("UPDATE problem_sets SET original_deadline=?,solutions_posted_at=? WHERE id=?;",
@@ -17217,21 +17259,23 @@ server <- function(input, output, session) {
     showNotification("Assignment added.", type = "message")
   })
 
+  editing_problem_set <- reactiveVal(NULL)
   observeEvent(input$edit_problem_set_btn, {
-    req(rv$is_admin)
-    ps_id <- suppressWarnings(as.integer(input$edit_problem_set_btn %||% 0))
+    req(rv$is_admin, !rv$impersonating)
+    ps_id <- suppressWarnings(as.integer(input$edit_problem_set_btn))
+    req(length(ps_id) == 1L, !is.na(ps_id), ps_id > 0L)
     row <- tryCatch(db_query("SELECT * FROM problem_sets WHERE id=?;", list(ps_id)), error=function(e) data.frame())
     if (!nrow(row)) { showNotification("Assignment not found.", type="error"); return() }
+    editing_problem_set(row)
     deadline <- trimws(as.character(row$original_deadline[1] %||% ""))
     solutions <- trimws(as.character(row$solutions_posted_at[1] %||% ""))
     showModal(modalDialog(
       title="Edit assignment",
-      hidden(numericInput("edit_ps_id", NULL, value=ps_id)),
       textInput("edit_ps_name", "Name:", value=row$name[1] %||% ""),
       dateInput("edit_ps_deadline", "Original deadline:",
-                value=if (nzchar(deadline)) as.Date(substr(deadline, 1, 10)) else NULL),
+                value=if (nzchar(deadline)) as.Date(substr(deadline, 1, 10), format="%Y-%m-%d") else NULL),
       dateInput("edit_ps_solutions", "Solutions posted date (optional):",
-                value=if (nzchar(solutions)) as.Date(substr(solutions, 1, 10)) else NULL),
+                value=if (nzchar(solutions)) as.Date(substr(solutions, 1, 10), format="%Y-%m-%d") else NULL),
       textInput("edit_ps_cloudflare_id", "Cloudflare assignment ID:", value=row$cloudflare_assignment_id[1] %||% ""),
       selectInput("edit_ps_extension_target", "Extension applies to:", choices=c("Problem set"="submission", "Self-grading/corrections"="self_grading"), selected=row$extension_target[1] %||% "submission"),
       checkboxInput("edit_ps_active", "Available for extension purchases",
@@ -17242,16 +17286,27 @@ server <- function(input, output, session) {
   }, ignoreNULL=TRUE)
 
   observeEvent(input$save_problem_set_btn, {
-    req(rv$is_admin)
-    ps_id <- suppressWarnings(as.integer(input$edit_ps_id %||% 0))
+    req(rv$is_admin, !rv$impersonating)
+    row <- editing_problem_set()
+    req(!is.null(row))
     nm <- trimws(input$edit_ps_name %||% "")
-    if (ps_id <= 0 || !nzchar(nm)) {
+    if (!nzchar(nm)) {
       showNotification("Assignment name is required.", type="error"); return()
     }
-    db_exec("UPDATE problem_sets SET name=?, original_deadline=?, solutions_posted_at=?, active=?, cloudflare_assignment_id=?, extension_target=? WHERE id=?;",
-            list(nm, as.character(input$edit_ps_deadline %||% ""),
-                 as.character(input$edit_ps_solutions %||% ""), if (isTRUE(input$edit_ps_active)) 1L else 0L,
-                 trimws(input$edit_ps_cloudflare_id %||% ""), input$edit_ps_extension_target %||% "submission", ps_id))
+    edited_date <- function(value, previous) {
+      date <- as.character(value %||% "")
+      if (identical(date, worker_schedule_date(previous))) previous %||% "" else date
+    }
+    changed <- db_exec("UPDATE problem_sets SET name=?, original_deadline=?, solutions_posted_at=?, active=?, cloudflare_assignment_id=?, extension_target=? WHERE id=?;",
+            list(nm, edited_date(input$edit_ps_deadline, row$original_deadline[1]),
+                 edited_date(input$edit_ps_solutions, row$solutions_posted_at[1]),
+                 if (isTRUE(input$edit_ps_active)) 1L else 0L,
+                 trimws(input$edit_ps_cloudflare_id %||% ""), input$edit_ps_extension_target %||% "submission", row$id[1]))
+    if (!isTRUE(changed == 1L)) {
+      showNotification("Could not save the assignment. Reopen it and try again.", type="error")
+      return()
+    }
+    editing_problem_set(NULL)
     removeModal()
     rv$extensions_ver <- rv$extensions_ver + 1L
     showNotification("Assignment updated.", type="message")

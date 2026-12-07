@@ -175,6 +175,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Decision Log
 
+- **2026-12-07** — PS6 and PS6 corrections activate when the Shiny app starts with the published PS6 defaults. The one-time upgrade enables the existing Worker-mapped products and fills their verified deadlines. Later instructor changes to availability persist. The extension editor keeps a timed deadline when its displayed date stays the same.
+
 - **2026-12-07** — Class Job Market accepts the final policy brief as a team PDF. Any team member may submit a version. The latest confirmed upload appears in the existing grading workspace, and the assignment archive copies each version into the team's Google Drive folder.
 
 - **2026-12-06** — Import an explicit Cloudflare instructor grade as the final percentage, including zero and scores entered before the student submits corrections. The manual and scheduled imports share this rule. Ordinary self-grades continue to use the configured grading policy. Course and roster matching, excluded items, and Classroom Economy grade protections still apply. The Sync selected picker sends the stored gradebook key, so a renamed item remains selectable.
@@ -665,6 +667,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-07 (Codex)** — Repaired the shared extension Edit dialog and added the PS6 activation upgrade. The default-product, schedule/editor, checkout, refund, and Class Job Market smoke tests passed. On staging image `8bc799bcb0a1`, both products appeared in the student Spend tab after startup against the prior release's database. The instructor opened all six Edit dialogs and saved changes to the corrections product without losing its deadline time.
 
 - **2026-12-07 (Codex)** — Added team PDF submission, receipts, instructor download, and the Drive folder link. The focused policy-submission regression and all 22 Docker build suites passed. A browser walkthrough on local image `4277c762c1b1` verified submission, teammate visibility, instructor download, the simulated Drive folder link, and release of rubric feedback to a teammate. Production promotion remains pending.
 
@@ -1310,7 +1314,7 @@ On the next staging image, verify the Exam questions selection and replacement c
 0. Stage an image and check in a browser, before promoting: Settings → Grades for two courses; the gradebook sync's result message for ECON 342; a student's balance, Account and Spend pages; the Candidate Question Fund with one exam and with two; upload the rich 12-question ZIP with activation off, inspect its table/graph and private rubric previews, activate the batch, and confirm the student reveal omits answers. Then: problem sets and extension products per course (every course sees one list today, which spring's ECON 102 and Data Science cannot share), and rosters read from enrollments. Before spring rosters are loaded, set the current term to `2027-spring`.
 1. Build and stage an immutable image containing the consolidated policy-project grading workspace and the Live Tracker reveal-status line (reveal a section's start-of-class jobs and confirm the line under Draw Jobs reads "Visible to students (start of class)" while that section's students see the job), then verify the instructor's assignment view is read-only and Settings can select a team, show its members, switch among question/presentation/progress/brief, display each stored submission, and save or release feedback; also recheck Participation, item rename/weight save, reweight approval, the affected student grade, and both policy milestone dates before production promotion.
 2. Define the per-course source contract for loading `course_data` from the course page or GitHub, including repository/path configuration, caching, authentication, validation, and failure behavior; then replace the duplicated policy-date defaults with that source.
-3. Publish the PS6 Cloudflare Worker assignment, then enable the preconfigured PS6 and PS6 corrections extension products in Settings → Spending Options → Assignment Extensions.
+3. Promote the tested PS6 extension repair on Reclaim, then check the instructor editor and that both products are available to students.
 4. Stage immutable image `class-job-market-voting-lab:test` and complete an authenticated instructor/student walkthrough in the same course and section: publish roles, revise a ballot while open, confirm only submission counts are visible, close without revealing, then reveal aggregate results.
 5. Rehearse the three pairwise comparisons and at least two sequential agendas with a classroom-sized roster; confirm the cycle display, agenda-dependent winners, explicit ties, projector dashboard, and strategic before/after comparison are readable from the room.
 6. Promote Voting Lab only after the walkthrough and rehearsal pass; retain the recoverable archive/reset path and do not migrate or write jobs, tokens, participation/completion records, or grades.
