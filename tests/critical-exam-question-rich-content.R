@@ -182,6 +182,10 @@ shiny::testServer(app$server, {
   stopifnot(identical(app$db_query("SELECT question_text FROM flex_questions WHERE archived_at IS NOT NULL;")$question_text, "Old inactive"))
   new_ids <- as.character(app$db_query("SELECT id FROM flex_questions WHERE question_text LIKE 'Replacement %' ORDER BY order_index;")$id)
   stopifnot(length(new_ids) == 3L)
+  table_html <- paste(as.character(output$flex_questions_table), collapse=" ")
+  stopifnot(grepl(sprintf('aria-label="Select question %s"', new_ids[1]), table_html, fixed=TRUE),
+            grepl(sprintf('aria-label="Skip question %s"', new_ids[1]), table_html, fixed=TRUE),
+            grepl(sprintf('name="fq_pick_%s"', new_ids[1]), table_html, fixed=TRUE))
   session$setInputs(flex_exam_batch_tag="Final", fq_selected=new_ids[c(3,1)], fq_manage_action="reorder")
   stopifnot(identical(as.character(app$db_query("SELECT id FROM flex_questions WHERE question_text LIKE 'Replacement %' ORDER BY order_index;")$id), new_ids[c(3,1,2)]))
   session$setInputs(fq_selected=new_ids, fq_manage_action="activate")

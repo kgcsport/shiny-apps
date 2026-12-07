@@ -4835,6 +4835,27 @@ fund_question_state <- function(scope, setting = function(key, default) resolve_
 
 ui <- fluidPage(
   tags$head(
+    tags$script(HTML("
+      function flexQuestionSelection(changed, selectAll) {
+        const rows = Array.from(document.querySelectorAll('#flex_questions_table .fq-select-row'));
+        if (changed) {
+          const row = rows.find(r => r.name === changed.name);
+          row.dataset.order = row.checked
+            ? 1 + Math.max(0, ...rows.map(r => Number(r.dataset.order)))
+            : 0;
+        } else {
+          rows.forEach((row, i) => {
+            row.closest('td').querySelector('input[value=skip]').checked = !selectAll;
+            row.checked = selectAll;
+            row.dataset.order = selectAll ? i + 1 : 0;
+          });
+        }
+        const selected = rows.filter(row => row.checked)
+          .sort((a, b) => Number(a.dataset.order) - Number(b.dataset.order))
+          .map(row => row.dataset.questionId);
+        Shiny.setInputValue('fq_selected', selected, {priority:'event'});
+      }
+    ")),
     tags$title(APP_NAME),
     tags$style(HTML(ARCADE_CSS)),
     tags$script(COOKIE_JS)
@@ -12446,21 +12467,6 @@ server <- function(input, output, session) {
     fqs
   })
 
-  observe({
-    fqs <- flex_managed_rows()
-    own <- if (nzchar(scoped_course())) fqs[norm_key(fqs$course) %in% norm_key(scoped_course()), , drop=FALSE] else fqs[FALSE, , drop=FALSE]
-    labels <- sprintf("#%d · %s", own$id, substr(own$question_text, 1L, 100L))
-    selected <- isolate(input$fq_selected) %||% character()
-    updateSelectizeInput(session, "fq_selected", choices = setNames(own$id, labels),
-                         selected = intersect(selected, as.character(own$id)), server = TRUE)
-  })
-
-  observeEvent(input$fq_select_all, {
-    fqs <- flex_managed_rows()
-    ids <- fqs$id[norm_key(fqs$course) %in% norm_key(scoped_course())]
-    updateSelectizeInput(session, "fq_selected", selected = as.character(ids))
-  })
-
   observeEvent(input$fq_manage_action, {
     req(rv$is_admin, !rv$impersonating, nzchar(scoped_course()))
     action <- input$fq_manage_action
@@ -12508,6 +12514,8 @@ server <- function(input, output, session) {
 
   output$flex_questions_table <- renderUI({
     fqs <- flex_managed_rows()
+    selected <- as.character(isolate(input$fq_selected))
+    course <- norm_key(scoped_course())
     chosen <- trimws(as.character(input$flex_exam_batch_tag %||% ""))
     tagList(
       if (nzchar(chosen)) tags$p(style = "color:#666;font-size:.82rem;margin:0 0 .3rem;",
@@ -12516,13 +12524,27 @@ server <- function(input, output, session) {
       if (nrow(fqs)) {
         tags$table(class = "table table-sm",
           tags$thead(tags$tr(
-            tags$th("ID"),tags$th("Question"),tags$th("Topic"),tags$th("Draw chance"),
+            tags$th("Selection"),tags$th("ID"),tags$th("Question"),tags$th("Topic"),tags$th("Draw chance"),
             tags$th("Exam"),tags$th("Funding"),tags$th("Status"),tags$th("Edit / activation")
           )),
           tags$tbody(lapply(seq_len(nrow(fqs)), function(i) {
             r <- fqs[i, ]
             is_active <- isTRUE(as.integer(r$active %||% 1L) == 1L)
+            selection_order <- match(as.character(r$id), selected, nomatch=0L)
             tags$tr(
+              tags$td(style="white-space:nowrap;",
+                if (nzchar(course) && norm_key(r$course) %in% course)
+                  lapply(c("select", "skip"), function(choice) {
+                    selecting <- identical(choice, "select")
+                    tags$label(style="display:block;font-weight:400;",
+                      tags$input(type="radio", name=paste0("fq_pick_", r$id), value=choice,
+                        class=if (selecting) "fq-select-row" else NULL,
+                        `data-question-id`=r$id, `data-order`=if (selecting) selection_order else NULL,
+                        `aria-label`=paste(if (selecting) "Select" else "Skip", "question", r$id),
+                        checked=if (selecting == (selection_order > 0L)) NA else NULL,
+                        onchange="flexQuestionSelection(this);"),
+                      if (selecting) " Select" else " Skip")
+                  })),
               tags$td(style = "color:#888;width:2rem;", r$id),
               tags$td(style = "font-size:.85rem;max-width:28rem;word-break:break-word;",
                       r$question_text %||% "",
@@ -15113,9 +15135,10 @@ server <- function(input, output, session) {
         # table alone and leaves the rest of this page as it is.
         tags$h6(style = "font-weight:700;", "Questions"),
         checkboxInput("fq_show_archive", "Show removed questions", value=isTRUE(isolate(input$fq_show_archive))),
-        selectizeInput("fq_selected", "Select questions by ID or text:", choices=NULL,
-                       multiple=TRUE, options=list(plugins=list("remove_button"))),
-        actionButton("fq_select_all", "Select all shown", class="btn btn-sm btn-outline-secondary"),
+        tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Select all shown",
+                    onclick="flexQuestionSelection(null, true);"),
+        tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Clear selection",
+                    onclick="flexQuestionSelection(null, false);"),
         conditionalPanel("!input.fq_show_archive",
           tags$button(type="button", class="btn btn-sm btn-outline-primary", "Activate selected",
             onclick="Shiny.setInputValue('fq_manage_action','activate',{priority:'event'});"),

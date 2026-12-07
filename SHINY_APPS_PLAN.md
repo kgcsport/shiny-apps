@@ -662,6 +662,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Work Log
 
+
+- **2026-12-06** — Put Select and Skip radio buttons on each Exam questions row. Bulk actions still accept multiple selected rows, and reordering follows selection order.
 - **2026-12-06** — Added scoped replacement uploads and bulk selection, ordering, activation, deactivation, removal, and restoration to Exam questions. Removed rows are recoverable and funding history protects questions from removal. Verified the Shiny handlers with `Rscript tests/critical-exam-question-rich-content.R`.
 
 - **2026-12-03** (Claude Code) — Review Quiz app: leaderboard leaves out the open question until the reveal.
