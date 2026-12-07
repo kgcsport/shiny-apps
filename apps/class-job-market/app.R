@@ -909,6 +909,7 @@ ensure_column("flex_questions", "pool_size INTEGER")
 # gradebook item has no key and is grouped by its tag.
 ensure_column("flex_questions", "exam_item_key TEXT")
 ensure_column("flex_questions", "section TEXT")
+ensure_column("flex_questions", "archived_at TEXT")
 ensure_column("flex_questions", "exhibit_json TEXT")
 ensure_column("flex_questions", "model_answer TEXT")
 ensure_column("flex_questions", "rubric_json TEXT")
@@ -4411,13 +4412,16 @@ fund_contribute <- function(uid, name, scope, exam_key = NULL, requested_raw = 0
   target <- if (is.finite(stored_cost) && stored_cost > 0) stored_cost else
     question_cost_for_n(question_number, schedule, fq$class_size)
   scope_key <- fq$scope_key
-  if (!is.finite(stored_cost) || stored_cost <= 0)
-    db_exec(
+  if (!is.finite(stored_cost) || stored_cost <= 0) {
+    locked <- db_exec(
       "INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost)
-       VALUES(?,?,?)
+       SELECT id,?,? FROM flex_questions WHERE id=? AND archived_at IS NULL AND COALESCE(active,1)=1
        ON CONFLICT(question_id,scope_key) DO UPDATE SET
          unlock_cost=COALESCE(flex_question_scope_state.unlock_cost,excluded.unlock_cost);",
-      list(qid, scope_key, target))
+      list(scope_key, target, qid))
+    if (!identical(as.integer(locked), 1L))
+      return(done("This question is no longer available. Refresh the fund and try again.", "warning"))
+  }
 
   funded <- tryCatch(as.numeric(db_query(
     "SELECT COALESCE(SUM(amount),0) total
@@ -4732,7 +4736,7 @@ fund_schedule_for_exam <- function(exam_key, setting = function(key, default) re
 # Candidate questions this class can see, each with the exam it belongs to,
 # the fund it is paid from, and that fund's state. A question for one
 # section is seen only by that section and is always funded by it.
-fund_question_rows <- function(scope, active_only = TRUE) {
+fund_question_rows <- function(scope, active_only = TRUE, archived = FALSE) {
   course <- scope$course
   questions <- tryCatch(db_query(
     "SELECT fq.id, fq.question_text, fq.order_index, COALESCE(fq.active,1) AS active, fq.exam_tag, fq.course,
@@ -4740,9 +4744,10 @@ fund_question_rows <- function(scope, active_only = TRUE) {
             fq.exhibit_json,fq.model_answer,fq.rubric_json,fq.bank_id,fq.bank_question_id,fq.tier,
             TRIM(COALESCE(fq.exam_item_key,'')) AS exam_item_key, TRIM(COALESCE(fq.section,'')) AS section
      FROM flex_questions fq
-     WHERE (?='' OR trim(COALESCE(fq.course,''))='' OR LOWER(fq.course)=LOWER(?))
+     WHERE (fq.archived_at IS NOT NULL)=?
+       AND (?='' OR trim(COALESCE(fq.course,''))='' OR LOWER(fq.course)=LOWER(?))
      ORDER BY fq.order_index ASC, fq.id ASC;",
-    list(course, course)), error=function(e)data.frame())
+    list(as.integer(archived), course, course)), error=function(e)data.frame())
   if (nrow(questions) && isTRUE(active_only)) questions <- questions[as.integer(questions$active) == 1L, , drop=FALSE]
   if (nrow(questions)) questions <- questions[!nzchar(questions$section) |
                                                 norm_key(questions$section) %in% norm_key(scope$sections), , drop=FALSE]
@@ -7058,7 +7063,7 @@ server <- function(input, output, session) {
     unique(c(flex_fund_key(), if (flex_pool_is_course()) vapply(scoped_sections(), flex_section_fund_key, character(1))))
   flex_exam_schedule_key <- fund_exam_schedule_key
   flex_cost_schedule_for_exam <- function(exam_key) fund_schedule_for_exam(exam_key, get_scoped_setting)
-  flex_question_rows <- function(active_only = TRUE) fund_question_rows(flex_scope(), active_only)
+  flex_question_rows <- function(active_only = TRUE, archived = FALSE) fund_question_rows(flex_scope(), active_only, archived)
 
   # The exams a question can be for: this course's gradebook items. A question
   # whose exam was typed before and matches no item keeps that text as a choice.
@@ -7089,8 +7094,8 @@ server <- function(input, output, session) {
          FROM flex_question_contributions;"), error=function(e)data.frame(n=0,ts=""))
       c2 <- tryCatch(db_query(
         "SELECT COUNT(*) n, COALESCE(MAX(COALESCE(unlocked_at,created_at)),'') ts,
-                COALESCE(GROUP_CONCAT(COALESCE(exam_item_key,'') || ':' || COALESCE(section,'')),'') AS exams
-         FROM flex_questions WHERE COALESCE(active,1)=1;"),
+                COALESCE(GROUP_CONCAT(id || ':' || order_index || ':' || COALESCE(exam_item_key,'') || ':' || COALESCE(section,'')),'') AS exams
+         FROM flex_questions WHERE COALESCE(active,1)=1 AND archived_at IS NULL;"),
         error=function(e)data.frame(n=0,ts="",exams=""))
       exam_schedules <- tryCatch(db_query(
         "SELECT COALESCE(GROUP_CONCAT(key || '=' || COALESCE(value,'')),'') v FROM labor_settings WHERE key LIKE 'flex_cost_schedule__%';")$v[1],
@@ -12423,17 +12428,87 @@ server <- function(input, output, session) {
     rv$flex_ver <- rv$flex_ver + 1L
   })
 
-  # The questions of the exam batch chosen above: every question when "All
-  # exams" is chosen, and only that exam's otherwise.
-  output$flex_questions_table <- renderUI({
-    req(rv$is_admin)
+  # A locked price also protects a question while a contribution is being saved.
+  flex_unused_sql <- "COALESCE(flex_questions.unlocked_at,'')=''
+    AND NOT EXISTS (SELECT 1 FROM flex_question_scope_state s WHERE s.question_id=flex_questions.id)
+    AND NOT EXISTS (SELECT 1 FROM flex_question_contributions c WHERE c.question_id=flex_questions.id)
+    AND NOT EXISTS (SELECT 1 FROM flex_purchases p WHERE p.question_id=flex_questions.id)"
+
+  flex_managed_rows <- reactive({
+    req(rv$is_admin, !rv$impersonating)
     rv$flex_ver; rv$jobs_ver
-    fqs <- tryCatch(flex_question_rows(active_only = FALSE), error = function(e) data.frame())
+    fqs <- flex_question_rows(active_only = FALSE, archived = isTRUE(input$fq_show_archive))
     chosen <- trimws(as.character(input$flex_exam_batch_tag %||% ""))
     if (nrow(fqs) && nzchar(chosen)) {
       tag <- tolower(trimws(ifelse(is.na(fqs$exam_tag), "", as.character(fqs$exam_tag))))
       fqs <- fqs[if (identical(chosen, "__none__")) !nzchar(tag) else tag == tolower(chosen), , drop = FALSE]
     }
+    fqs
+  })
+
+  observe({
+    fqs <- flex_managed_rows()
+    own <- if (nzchar(scoped_course())) fqs[norm_key(fqs$course) %in% norm_key(scoped_course()), , drop=FALSE] else fqs[FALSE, , drop=FALSE]
+    labels <- sprintf("#%d · %s", own$id, substr(own$question_text, 1L, 100L))
+    selected <- isolate(input$fq_selected) %||% character()
+    updateSelectizeInput(session, "fq_selected", choices = setNames(own$id, labels),
+                         selected = intersect(selected, as.character(own$id)), server = TRUE)
+  })
+
+  observeEvent(input$fq_select_all, {
+    fqs <- flex_managed_rows()
+    ids <- fqs$id[norm_key(fqs$course) %in% norm_key(scoped_course())]
+    updateSelectizeInput(session, "fq_selected", selected = as.character(ids))
+  })
+
+  observeEvent(input$fq_manage_action, {
+    req(rv$is_admin, !rv$impersonating, nzchar(scoped_course()))
+    action <- input$fq_manage_action
+    archived <- isTRUE(input$fq_show_archive)
+    if (!(action %in% if (archived) "restore" else c("activate", "deactivate", "remove", "reorder"))) return()
+    fqs <- flex_managed_rows()
+    own <- fqs[norm_key(fqs$course) %in% norm_key(scoped_course()), , drop=FALSE]
+    ids <- intersect(as.character(input$fq_selected), as.character(own$id))
+    if (!length(ids)) {
+      showNotification("Select at least one question.", type="warning"); return()
+    }
+    con <- dm$get_con()
+    changed <- tryCatch(DBI::dbWithTransaction(con, {
+      if (identical(action, "reorder")) {
+        selected <- own[match(ids, own$id), , drop=FALSE]
+        if (length(unique(selected$exam_key)) != 1L || length(unique(norm_key(selected$section))) != 1L)
+          stop("Select questions from one exam and section scope to reorder them.")
+        ordered <- own[own$exam_key == selected$exam_key[1] & norm_key(own$section) == norm_key(selected$section[1]), , drop=FALSE]
+        unused <- DBI::dbGetQuery(con, paste("SELECT id FROM flex_questions WHERE archived_at IS NULL AND", flex_unused_sql))$id
+        ordered <- ordered[ordered$id %in% unused, , drop=FALSE]
+        if (!all(ids %in% ordered$id)) stop("Questions with funding or reveal history keep their queue positions.")
+        new_order <- c(ids, setdiff(as.character(ordered$id), ids))
+        for (i in seq_along(new_order))
+          DBI::dbExecute(con, "UPDATE flex_questions SET order_index=? WHERE id=?;",
+                         params=list(ordered$order_index[i], as.integer(new_order[i])))
+        length(ids)
+      } else {
+        assignment <- switch(action, activate="active=1", deactivate="active=0",
+                             remove="archived_at=CURRENT_TIMESTAMP", restore="archived_at=NULL, active=0")
+        sql <- paste("UPDATE flex_questions SET", assignment,
+                     "WHERE id=? AND LOWER(TRIM(course))=LOWER(TRIM(?)) AND (archived_at IS NOT NULL)=?",
+                     if (identical(action, "remove")) paste("AND", flex_unused_sql) else "")
+        sum(vapply(ids, function(id) DBI::dbExecute(con, sql,
+          params=list(as.integer(id), scoped_course(), as.integer(archived))), integer(1)))
+      }
+    }), error=function(e) {
+      showNotification(conditionMessage(e), type="error"); NULL
+    })
+    if (is.null(changed)) return()
+    rv$flex_ver <- rv$flex_ver + 1L
+    showNotification(sprintf("%d of %d selected questions updated.%s", changed, length(ids),
+      if (identical(action, "remove") && changed < length(ids)) " Questions with funding or reveal history were kept." else ""),
+      type=if (changed < length(ids)) "warning" else "message")
+  }, ignoreInit=TRUE)
+
+  output$flex_questions_table <- renderUI({
+    fqs <- flex_managed_rows()
+    chosen <- trimws(as.character(input$flex_exam_batch_tag %||% ""))
     tagList(
       if (nzchar(chosen)) tags$p(style = "color:#666;font-size:.82rem;margin:0 0 .3rem;",
         sprintf("Showing %d question%s for %s. Choose \"All exams\" above to see every question.", nrow(fqs),
@@ -12441,14 +12516,14 @@ server <- function(input, output, session) {
       if (nrow(fqs)) {
         tags$table(class = "table table-sm",
           tags$thead(tags$tr(
-            tags$th("#"),tags$th("Question"),tags$th("Topic"),tags$th("Draw chance"),
+            tags$th("ID"),tags$th("Question"),tags$th("Topic"),tags$th("Draw chance"),
             tags$th("Exam"),tags$th("Funding"),tags$th("Status"),tags$th("Edit / activation")
           )),
           tags$tbody(lapply(seq_len(nrow(fqs)), function(i) {
             r <- fqs[i, ]
             is_active <- isTRUE(as.integer(r$active %||% 1L) == 1L)
             tags$tr(
-              tags$td(style = "color:#888;width:2rem;", i),
+              tags$td(style = "color:#888;width:2rem;", r$id),
               tags$td(style = "font-size:.85rem;max-width:28rem;word-break:break-word;",
                       r$question_text %||% "",
                       flex_question_exhibit_ui(r$exhibit_json),
@@ -12477,8 +12552,8 @@ server <- function(input, output, session) {
                       else if (as.numeric(r$funded %||% 0) > 0)
                         sprintf("%g / %g", as.numeric(r$funded), as.numeric(r$unlock_cost %||% 0))
                       else "Locked"),
-              tags$td(if (is_active) "Active" else "Inactive"),
-              tags$td(
+              tags$td(if (isTRUE(input$fq_show_archive)) "Removed" else if (is_active) "Active" else "Inactive"),
+              tags$td(if (!isTRUE(input$fq_show_archive)) tagList(
                 tags$button(
                   class = "btn btn-xs btn-outline-primary",
                   style = "padding:.1rem .35rem;font-size:.72rem;margin-right:.2rem;",
@@ -12492,7 +12567,7 @@ server <- function(input, output, session) {
                   onclick = sprintf(
                     "Shiny.setInputValue('toggle_flex_question_active_btn',%d,{priority:'event'});",
                     as.integer(r$id)),
-                  if (is_active) "Deactivate" else "Activate"))
+                  if (is_active) "Deactivate" else "Activate")))
             )
           }))
         )
@@ -12551,6 +12626,7 @@ server <- function(input, output, session) {
     db_exec(
       "UPDATE flex_questions SET active=?
        WHERE LOWER(TRIM(COALESCE(exam_tag,'')))=LOWER(?)
+         AND archived_at IS NULL
          AND (?='' OR trim(COALESCE(course,''))='' OR LOWER(course)=LOWER(?));",
       list(as.integer(active), tag, scoped_course(), scoped_course()))
     rv$flex_ver <- rv$flex_ver + 1L
@@ -12574,11 +12650,11 @@ server <- function(input, output, session) {
     if (is.na(qid) || qid <= 0) return()
     row <- tryCatch(db_query(
       "SELECT id, COALESCE(active,1) AS active FROM flex_questions
-       WHERE id=? AND (?='' OR trim(COALESCE(course,''))='' OR LOWER(course)=LOWER(?)) LIMIT 1;",
+       WHERE id=? AND archived_at IS NULL AND (?='' OR trim(COALESCE(course,''))='' OR LOWER(course)=LOWER(?)) LIMIT 1;",
       list(qid, scoped_course(), scoped_course())), error = function(e) data.frame())
     if (!nrow(row)) { showNotification("That question is not in the current course bank.", type = "error"); return() }
     next_state <- 1L - as.integer(row$active[1] %||% 1L)
-    db_exec("UPDATE flex_questions SET active=? WHERE id=?;", list(next_state, qid))
+    db_exec("UPDATE flex_questions SET active=? WHERE id=? AND archived_at IS NULL;", list(next_state, qid))
     rv$flex_ver <- rv$flex_ver + 1L
     showNotification(if (next_state == 1L) "Question activated." else "Question deactivated.", type = "message")
   }, ignoreNULL = TRUE)
@@ -12589,7 +12665,7 @@ server <- function(input, output, session) {
     if (is.na(qid) || qid <= 0) return()
     row <- tryCatch(db_query(
       "SELECT * FROM flex_questions
-       WHERE id=? AND (?='' OR trim(COALESCE(course,''))='' OR LOWER(course)=LOWER(?)) LIMIT 1;",
+       WHERE id=? AND archived_at IS NULL AND (?='' OR trim(COALESCE(course,''))='' OR LOWER(course)=LOWER(?)) LIMIT 1;",
       list(qid, scoped_course(), scoped_course())), error=function(e)data.frame())
     if (!nrow(row)) { showNotification("That question is not in the current course bank.", type="warning"); return() }
     showModal(modalDialog(
@@ -12630,7 +12706,7 @@ server <- function(input, output, session) {
     exam <- flex_exam_fields(input$edit_fq_exam)
     section <- trimws(input$edit_fq_section %||% "")
     db_exec(
-      "UPDATE flex_questions SET question_text=?,exam_tag=?,exam_item_key=?,section=?,topic=?,draw_group=?,draw_count=?,pool_size=? WHERE id=?;",
+      "UPDATE flex_questions SET question_text=?,exam_tag=?,exam_item_key=?,section=?,topic=?,draw_group=?,draw_count=?,pool_size=? WHERE id=? AND archived_at IS NULL;",
       list(txt, exam$tag, exam$key, if (nzchar(section)) section else NA_character_,
            trimws(input$edit_fq_topic %||% "") %||% NA_character_,
            trimws(input$edit_fq_draw_group %||% "") %||% NA_character_,
@@ -12641,7 +12717,7 @@ server <- function(input, output, session) {
   }, ignoreNULL=TRUE)
 
   observeEvent(input$upload_flex_questions_btn, {
-    req(rv$is_admin)
+    req(rv$is_admin, !rv$impersonating)
     f <- input$upload_flex_questions
     if (is.null(f)) { showNotification("Choose a file first.", type = "error"); return() }
     ext <- tolower(tools::file_ext(f$name))
@@ -12768,38 +12844,67 @@ server <- function(input, output, session) {
         type = "error", duration = NULL)
       return()
     }
-    if (isTRUE(input$fq_replace_all)) db_exec(
-      "UPDATE flex_questions SET active=0 WHERE trim(COALESCE(course,''))='' OR LOWER(course)=LOWER(?);",
-      list(scoped_course()))
-    max_idx <- tryCatch(db_query(
-      "SELECT COALESCE(MAX(order_index),0) n FROM flex_questions WHERE trim(COALESCE(course,''))='' OR LOWER(course)=LOWER(?);",
-      list(scoped_course()))$n[1], error = function(e) 0L)
-    base_idx <- as.integer(max_idx %||% 0L)
+    replace <- isTRUE(input$fq_replace_all)
+    course <- scoped_course()
+    if (replace) req(nzchar(course))
     # Existing automated CSV/text clients had no activation control and retain
     # their prior active-on-upload behavior. The instructor UI defaults rich
     # imports to inactive for review.
     activate_upload <- if (is.null(input$fq_activate_upload)) TRUE else isTRUE(input$fq_activate_upload)
-    for (i in seq_along(texts)) {
-      tag <- if (nzchar(exam_keys[i]))
-        catalog$assignment[match(exam_keys[i], catalog$item_key)] else NA_character_
-      db_exec(
-        "INSERT INTO flex_questions(
+    con <- dm$get_con()
+    result <- tryCatch(DBI::dbWithTransaction(con, {
+      removed <- 0L
+      scope_sql <- "LOWER(TRIM(course))=LOWER(TRIM(?)) AND COALESCE(exam_item_key,'')=?
+        AND (?<>'' OR TRIM(COALESCE(exam_tag,''))='')
+        AND LOWER(TRIM(COALESCE(section,'')))=LOWER(TRIM(?)) AND archived_at IS NULL"
+      if (replace) {
+        scopes <- unique(data.frame(exam=exam_keys, section=sections))
+        for (j in seq_len(nrow(scopes))) {
+          key <- scopes$exam[j]
+          removed <- removed + DBI::dbExecute(con,
+            paste("UPDATE flex_questions SET archived_at=CURRENT_TIMESTAMP WHERE", scope_sql, "AND", flex_unused_sql),
+            params=list(course, key, key, scopes$section[j]))
+        }
+      }
+      base_idx <- DBI::dbGetQuery(con,
+        "SELECT COALESCE(MAX(order_index),0) n FROM flex_questions WHERE trim(COALESCE(course,''))='' OR LOWER(course)=LOWER(?);",
+        params=list(course))$n[1]
+      added <- 0L
+      for (i in seq_along(texts)) {
+        if (replace) {
+          existing <- DBI::dbGetQuery(con, paste(
+            "SELECT 1 FROM flex_questions WHERE", scope_sql, "AND question_text=? LIMIT 1;"),
+            params=list(course, exam_keys[i], exam_keys[i], sections[i], texts[i]))
+          if (nrow(existing)) next
+        }
+        tag <- if (nzchar(exam_keys[i]))
+          catalog$assignment[match(exam_keys[i], catalog$item_key)] else NA_character_
+        added <- added + DBI::dbExecute(con,
+          "INSERT INTO flex_questions(
            question_text,order_index,active,exam_tag,exam_item_key,section,course,topic,
            draw_group,draw_count,pool_size,exhibit_json,model_answer,rubric_json,
            bank_id,bank_question_id,tier)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
-        list(texts[i], base_idx + i, as.integer(activate_upload), tag,
+          params=list(texts[i], base_idx + i, as.integer(activate_upload), tag,
              if (nzchar(exam_keys[i])) exam_keys[i] else NA_character_,
-             if (nzchar(sections[i])) sections[i] else NA_character_, scoped_course(),
+             if (nzchar(sections[i])) sections[i] else NA_character_, course,
              if (!is.na(topics[i]) && nzchar(trimws(topics[i]))) trimws(topics[i]) else NA_character_,
              if (!is.na(groups[i]) && nzchar(trimws(groups[i]))) trimws(groups[i]) else NA_character_,
              draw_counts[i], pool_sizes[i], exhibits[i], model_answers[i], rubrics[i],
              bank_ids[i], bank_question_ids[i], tiers[i]))
-    }
+      }
+      list(added=added, removed=removed)
+    }), error=function(e) {
+      showNotification(paste("Upload failed:", conditionMessage(e)), type="error", duration=NULL)
+      NULL
+    })
+    if (is.null(result)) return()
     rv$flex_ver <- rv$flex_ver + 1L
     detail <- if (nzchar(bundle_title)) paste0(" from “", bundle_title, "”") else ""
     state <- if (activate_upload) "active" else "inactive for review"
-    showNotification(sprintf("Uploaded %d exam questions%s (%s).", length(texts), detail, state),
+    showNotification(paste0(sprintf("Uploaded %d exam questions%s (%s).", result$added, detail, state),
+                      if (replace) sprintf(" Removed %d unused questions. Skipped %d duplicate prompts.",
+                                           result$removed, length(texts) - result$added) else ""),
                      type = "message", duration = NULL)
   })
 
@@ -15007,6 +15112,23 @@ server <- function(input, output, session) {
         # Question table: its own output, so choosing an exam batch redraws the
         # table alone and leaves the rest of this page as it is.
         tags$h6(style = "font-weight:700;", "Questions"),
+        checkboxInput("fq_show_archive", "Show removed questions", value=isTRUE(isolate(input$fq_show_archive))),
+        selectizeInput("fq_selected", "Select questions by ID or text:", choices=NULL,
+                       multiple=TRUE, options=list(plugins=list("remove_button"))),
+        actionButton("fq_select_all", "Select all shown", class="btn btn-sm btn-outline-secondary"),
+        conditionalPanel("!input.fq_show_archive",
+          tags$button(type="button", class="btn btn-sm btn-outline-primary", "Activate selected",
+            onclick="Shiny.setInputValue('fq_manage_action','activate',{priority:'event'});"),
+          tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Deactivate selected",
+            onclick="Shiny.setInputValue('fq_manage_action','deactivate',{priority:'event'});"),
+          tags$button(type="button", class="btn btn-sm btn-outline-danger", "Remove selected",
+            onclick="if(confirm('Remove selected unused questions? You can restore them from Show removed questions.')) Shiny.setInputValue('fq_manage_action','remove',{priority:'event'});"),
+          tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Move selected to front",
+            onclick="Shiny.setInputValue('fq_manage_action','reorder',{priority:'event'});"),
+          tags$p(style="font-size:.82rem;", "To reorder, select questions from one exam and section in the desired order, then move them to the front of the unused questions.")),
+        conditionalPanel("input.fq_show_archive",
+          tags$button(type="button", class="btn btn-sm btn-outline-primary", "Restore selected as inactive",
+            onclick="Shiny.setInputValue('fq_manage_action','restore',{priority:'event'});")),
         uiOutput("flex_questions_table"),
 
         # Manual add
@@ -15043,8 +15165,9 @@ server <- function(input, output, session) {
                     choices = flex_exam_choices()),
         selectInput("upload_fq_section", "Available to:", choices = flex_section_choices()),
         checkboxInput("fq_activate_upload", "Activate uploaded questions immediately", value = FALSE),
-        checkboxInput("fq_replace_all", "Deactivate all existing questions when this upload succeeds", value = FALSE),
-        actionButton("upload_flex_questions_btn", "Upload questions", class = "btn btn-sm btn-primary")
+        checkboxInput("fq_replace_all", "Replace unused questions for the uploaded exam and section", value = FALSE),
+        actionButton("upload_flex_questions_btn", "Upload questions", class = "btn btn-sm btn-primary",
+          onclick="if(document.getElementById('fq_replace_all').checked && !confirm('Replace unused questions in the uploaded exam and section? Removed questions can be restored.')) { event.stopImmediatePropagation(); return false; }")
       ))
 
     } else if (act == "policy_rubrics") {

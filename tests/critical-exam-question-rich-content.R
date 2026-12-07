@@ -161,4 +161,38 @@ admin_key <- as.character(app$flex_question_rubric_ui(
 stopifnot(grepl("SECRET TABLE ANSWER", admin_key, fixed = TRUE),
           grepl("Full table logic", admin_key, fixed = TRUE))
 
-cat("critical exam question rich content: PASS\n")
+# A replacement removes inactive duplicates too, within the uploaded scope.
+app$db_exec("INSERT INTO flex_questions(question_text,course,exam_tag,exam_item_key,section,order_index,active) VALUES
+ ('Old inactive','ECON 101','Final','final',NULL,3,0),
+ ('Section only','ECON 101','Final','final','02',4,1),
+ ('Another exam','ECON 101','Midterm','midterm',NULL,5,1),
+ ('Another course','ECON 202','Final','final',NULL,6,1);")
+replacement <- file.path(scratch, "replacement.csv")
+write.csv(data.frame(question_text=c("Replacement A", "Replacement B", "Replacement C")), replacement, row.names=FALSE)
+shiny::testServer(app$server, {
+  as_user(rv, session, TRUE)
+  session$setInputs(upload_flex_questions=list(name="replacement.csv", datapath=replacement),
+    upload_fq_exam="final", fq_replace_all=TRUE, fq_activate_upload=FALSE)
+  app$db_exec("CREATE TRIGGER reject_replacement BEFORE INSERT ON flex_questions
+    WHEN NEW.question_text='Replacement B' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;")
+  session$setInputs(upload_flex_questions_btn=1L)
+  stopifnot(!nrow(app$db_query("SELECT id FROM flex_questions WHERE archived_at IS NOT NULL OR question_text LIKE 'Replacement %';")))
+  app$db_exec("DROP TRIGGER reject_replacement;")
+  session$setInputs(upload_flex_questions_btn=2L)
+  stopifnot(identical(app$db_query("SELECT question_text FROM flex_questions WHERE archived_at IS NOT NULL;")$question_text, "Old inactive"))
+  new_ids <- as.character(app$db_query("SELECT id FROM flex_questions WHERE question_text LIKE 'Replacement %' ORDER BY order_index;")$id)
+  stopifnot(length(new_ids) == 3L)
+  session$setInputs(flex_exam_batch_tag="Final", fq_selected=new_ids[c(3,1)], fq_manage_action="reorder")
+  stopifnot(identical(as.character(app$db_query("SELECT id FROM flex_questions WHERE question_text LIKE 'Replacement %' ORDER BY order_index;")$id), new_ids[c(3,1,2)]))
+  session$setInputs(fq_selected=new_ids, fq_manage_action="activate")
+  session$setInputs(fq_selected=new_ids[1:2], fq_manage_action="deactivate")
+  stopifnot(identical(app$db_query("SELECT active FROM flex_questions WHERE question_text LIKE 'Replacement %' ORDER BY id;")$active, c(0L,0L,1L)))
+  session$setInputs(fq_selected=c(new_ids[1:2], ids[1]), fq_manage_action="remove")
+  session$setInputs(activate_flex_exam_batch_btn=1L)
+  stopifnot(!any(flex_question_state()$questions$id %in% as.integer(new_ids[1:2])),
+            all(ids %in% flex_question_state()$unlocked$id))
+  session$setInputs(fq_show_archive=TRUE, fq_selected=new_ids[1:2], fq_manage_action="restore")
+  stopifnot(identical(app$db_query("SELECT active FROM flex_questions WHERE question_text LIKE 'Replacement %' AND archived_at IS NULL ORDER BY id;")$active, c(0L,0L,1L)))
+})
+
+cat("critical exam question rich content and management: PASS\n")
