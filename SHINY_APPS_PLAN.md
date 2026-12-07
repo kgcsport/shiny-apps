@@ -175,6 +175,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Decision Log
 
+- **2026-12-07** — Render a saved class or assignment date as stored when the tracker cannot parse it. This keeps a newly drawn job visible alongside existing assignments and lets the instructor choose a valid date for manual assignment.
+
 - **2026-12-07** — Review Quiz offers an instructor-only slide view using the existing Class Job Market sign-in and the same quiz state as students. It shows the response count during voting and aggregate counts after reveal.
 
 - **2026-12-07** — PS6 and PS6 corrections activate when the Shiny app starts with the published PS6 defaults. The one-time upgrade enables the existing Worker-mapped products and fills their verified deadlines. Later instructor changes to availability persist. The extension editor keeps a timed deadline when its displayed date stays the same.
@@ -669,6 +671,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-07 (Codex)** — Reproduced a single-job draw that saved successfully before the Live Tracker crashed on a legacy date. Added a safe date display and a regression through the actual button. On staging image `80b3535f71a7`, the browser displayed the new assignment and the existing job after the draw. The production error log is still needed to identify the reported incident.
 
 - **2026-12-07** — Added embedded previous, next, and reveal controls and verified instructor permissions, vote visibility, and navigation with `tests/smoke-review-quiz-payout.R`.
 
@@ -1308,6 +1312,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-11-30 (Codex)** — Removed the mistaken Review Quiz short-answer tab/uploader and its test, added rich ZIP import and instructor previews to the existing Candidate Question Fund, and added an end-to-end regression for inactive review, activation, table/graph reveal, and answer-key exclusion. The original Review Quiz payout smoke and Candidate Question Fund regression still pass.
 
 ## Next actions
+
+Match the production single-job draw error to the Shiny worker log before promoting the tracker date repair.
 
 Stage the final policy brief upload with the companion assignment Worker change. Verify a team upload, an instructor download, and the Google Drive folder before promoting.
 

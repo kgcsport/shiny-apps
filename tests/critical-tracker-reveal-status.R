@@ -64,11 +64,11 @@ tracker <- function(sections, group="start", click=FALSE) {
     o <- output$live_tracker_tab
     html <- paste(as.character(if (is.list(o) && !is.null(o$html)) o$html else o), collapse="")
     line <- regmatches(html, regexpr("[0-9]+ students assigned[^<]*", html))
-    button <- regmatches(html, regexpr("<button[^>]*id=\"toggle_section_reveal_btn\"[^>]*>[^<]*", html))
+    button <- regmatches(html, regexpr("(?s)<button[^>]*id=\"toggle_section_reveal_btn\"[^>]*>.*?</button>", html, perl=TRUE))
     if (!length(line)) stop("The Live Tracker did not render the assigned-students line.")
     if (!length(button)) stop("The Live Tracker did not render the Reveal/Hide button.")
     seen <<- list(line=sub("^.*students assigned[^A-Za-z0-9]*", "", line),
-                  button=trimws(sub("^.*>", "", button)))
+                  button=trimws(gsub("<[^>]+>", "", button)))
   })
   if (click) tracker(sections, group) else seen
 }
@@ -103,5 +103,33 @@ if (!identical(before, reveal_rows())) stop("Rendering the Live Tracker changed 
 # The retired app-wide flag no longer decides the text.
 app$db_exec("UPDATE arcade_state SET assignments_revealed=1 WHERE id=1;")
 expect(tracker("01"), "Hidden from students", "Reveal", "Old app-wide flag set")
+
+# A saved random draw can first introduce a legacy class date into the
+# pending table. Existing jobs with their own ISO dates already render.
+legacy_date <- "December 7, 2026"
+app$db_exec("UPDATE weekly_rounds SET class_date=? WHERE id=?;", list(legacy_date, rid))
+app$db_exec("UPDATE job_assignments SET scheduled_date=? WHERE round_id=?;", list(class_day, rid))
+existing <- app$db_query("SELECT id, user_id, job_post_id, scheduled_date FROM job_assignments ORDER BY id;")
+closing_post <- app$db_query("SELECT id FROM job_posts WHERE job_name='Closing notes';")$id[1]
+shiny::testServer(app$server, {
+  rv$authed <- TRUE; rv$user_id <- "prof@test.edu"; rv$name <- "Prof"; rv$is_admin <- TRUE
+  rv$admin_role <- "super_admin"; rv$course <- rv$active_course <- "ECON 101"
+  rv$section <- rv$active_section <- rv$active_sections <- "01"
+  rv$impersonating <- FALSE
+  session$setInputs(arc_tabs="Live Tracker")
+  session$flushReact()
+  stopifnot(grepl("Pending Assignments", output$live_tracker_tab$html, fixed=TRUE))
+  session$setInputs(draw_one_job_btn=closing_post)
+  session$flushReact()
+  session$elapse(5100)
+  session$flushReact()
+  after <- db_query("SELECT id, user_id, job_post_id, scheduled_date FROM job_assignments ORDER BY id;")
+  stopifnot(nrow(after) == nrow(existing) + 1L,
+            identical(after[seq_len(nrow(existing)), ], existing),
+            tail(after$job_post_id, 1) == closing_post,
+            tail(after$user_id, 1) == "s01@test.edu",
+            grepl(legacy_date, output$live_tracker_tab$html, fixed=TRUE),
+            grepl("Closing notes", output$live_tracker_tab$html, fixed=TRUE))
+})
 
 cat("critical tracker reveal status: PASS\n")

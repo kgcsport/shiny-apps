@@ -4997,11 +4997,21 @@ settings_group <- function(key, title, ..., open = FALSE, hint = NULL) {
   )
 }
 
+saved_job_date <- function(value) {
+  tryCatch(as.Date(as.character(value %||% NA_character_)[1]),
+           error = function(e) as.Date(NA_character_))
+}
+
+format_saved_job_date <- function(value, pattern) {
+  date <- saved_job_date(value)
+  if (is.na(date)) value %||% "—" else format(date, pattern)
+}
+
 # A date box that may start empty. Shiny warns whenever a date box is given no
 # date, although an empty box is exactly what is wanted for a date that has not
 # been set; the warning says nothing useful and fills the logs.
 optional_date_input <- function(inputId, label, value = NULL, ...) {
-  date <- suppressWarnings(as.Date(as.character(value %||% NA_character_)[1]))
+  date <- suppressWarnings(saved_job_date(value))
   if (length(date) == 1L && !is.na(date)) return(dateInput(inputId, label, value = date, ...))
   suppressWarnings(dateInput(inputId, label, value = NA, ...))
 }
@@ -7856,7 +7866,7 @@ server <- function(input, output, session) {
                 tags$td(r$display_name %||% r$user_id),
                 tags$td(r$job_name %||% "",
                         job_description_details(r$description, "Instructions")),
-                tags$td(format(as.Date(r$job_date), "%B %d, %Y"))
+                tags$td(format_saved_job_date(r$job_date, "%B %d, %Y"))
               )
             }))
           )
@@ -11419,13 +11429,18 @@ server <- function(input, output, session) {
     rid <- as.integer(round$id[1])
     uid <- trimws(input$manual_assign_uid %||% "")
     post_id <- suppressWarnings(as.integer(input$manual_assign_post_id %||% 0))
-    scheduled_date <- as.character(suppressWarnings(as.Date(input$manual_assign_date %||% round$class_date[1] %||% NA)))
-    if (is.na(scheduled_date) || !nzchar(scheduled_date)) scheduled_date <- as.character(Sys.Date())
+    date_value <- input$manual_assign_date %||% round$class_date[1] %||% ""
+    scheduled_date <- if (nzchar(as.character(date_value))) saved_job_date(date_value) else Sys.Date()
     display_today <- 1L
     if (!nzchar(uid) || is.na(post_id) || post_id <= 0) {
       showNotification("Pick a student and job first.", type = "warning")
       return()
     }
+    if (is.na(scheduled_date)) {
+      showNotification("Choose a valid class date.", type = "error")
+      return()
+    }
+    scheduled_date <- as.character(scheduled_date)
     stu <- tryCatch(db_query(
       "SELECT user_id,display_name,course,section
        FROM users
@@ -13423,8 +13438,8 @@ server <- function(input, output, session) {
                                         choices = assignment_stu_choices, width = "100%")),
                   column(3, selectInput("manual_assign_post_id", "Job:",
                                         choices = manual_post_choices, width = "100%")),
-                  column(2, dateInput("manual_assign_date", "Date:",
-                                      value = as.Date(round$class_date[1] %||% Sys.Date()))),
+                  column(2, optional_date_input("manual_assign_date", "Date:",
+                                               value = round$class_date[1] %||% Sys.Date())),
                   column(2, selectInput("manual_assign_timing", "When:",
                                         choices = c("Start"="start", "During"="during", "End"="end", "Any"="any"),
                                         selected = "any")),
@@ -13437,7 +13452,7 @@ server <- function(input, output, session) {
                   "Random-wage date: use this to let a volunteer fill an empty slot. The student is paid the wage drawn for the job, even if it is below their bid or they did not bid, and the assignment is recorded as a volunteer fill."),
                 tags$p(style = "font-size:.78rem;color:#888;margin:.35rem 0 0;",
                        sprintf("This restores the assignment to the selected class date (%s), just like an in-class selection.",
-                               format(as.Date(round$class_date[1] %||% Sys.Date()), "%B %d, %Y")))
+                               format_saved_job_date(round$class_date[1] %||% Sys.Date(), "%B %d, %Y")))
               )
             })
           )}
@@ -13466,7 +13481,7 @@ server <- function(input, output, session) {
                   tags$td(style = "color:#888;font-size:.85em;", r$section %||% ""),
                   tags$td(style = "font-weight:600;", r$job_name %||% ""),
                   tags$td(style = "color:#888;font-size:.85em;",
-                          format(as.Date(r$job_date), "%b %d, %Y")),
+                          format_saved_job_date(r$job_date, "%b %d, %Y")),
                   tags$td(style = "color:#888;font-size:.85em;",
                           if (identical(as.character(r$selection_time %||% "start"), "end")) "End" else "Start"),
                   if (wage_mode)
@@ -13833,7 +13848,7 @@ server <- function(input, output, session) {
                   tags$tr(
                     tags$td(r$display_name %||% r$user_id),
                     tags$td(style = "color:#888;font-size:.85em;",
-                            if (nzchar(as.character(r$job_date %||% ""))) format(as.Date(r$job_date), "%b %d, %Y") else "—"),
+                            if (nzchar(as.character(r$job_date %||% ""))) format_saved_job_date(r$job_date, "%b %d, %Y") else "—"),
                     tags$td(r$job_name %||% ""),
                     tags$td(switch(as.character(r$event_kind %||% ""),
                                    assignment = "assigned",
