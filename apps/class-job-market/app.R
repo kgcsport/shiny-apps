@@ -3034,17 +3034,11 @@ import_worker_grades <- function(rows, course = gradebook_course(), policy = "fi
     }
     if (!length(hit)) return("unmatched_student")
     uid <- roster$user_id[hit[1]]
-    submitted <- identical(as.character(r$status[1] %||% ""), "submitted") && isTRUE(nzchar(as.character(r$submittedAt[1] %||% "")))
-    scan_ok <- isTRUE(nzchar(as.character(r$scanVerifiedAt[1] %||% "")))
-    pct <- suppressWarnings(as.numeric(r$gradePct[1] %||% NA_real_))
-    if (identical(policy, "final_score") && (!submitted || !isTRUE(is.finite(pct)))) return(named)
-    if (identical(policy, "split_half") && !scan_ok && (!submitted || !isTRUE(is.finite(pct)))) return(named)
-    grade_pct <- if (identical(policy, "split_half")) {
-      if (isTRUE(submitted)) 100 else if (isTRUE(scan_ok)) 50 else 0
-    } else pct
+    grade_pct <- worker_gradebook_pct(r, policy)
+    if (!is.finite(grade_pct)) return(named)
     protected <- db_query("SELECT 1 FROM assignment_grade_sync_override WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND course=? LIMIT 1;", list(uid, item, course))
     existing <- db_query(paste0("SELECT 1 FROM student_grades WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND ", row_course_sql("student_grades"), "=? LIMIT 1;"), list(uid, item, course))
-    if (nrow(protected) || (gradebook_key_of(item) %in% protected_items && nrow(existing))) return(c(named, "skipped"))
+    if (nrow(protected) || (any(c(gradebook_key_of(item), row_key) %in% protected_items) && nrow(existing))) return(c(named, "skipped"))
     upsert_student_grade(uid, item, suppressWarnings(as.numeric(r$score[1] %||% NA_real_)),
                          suppressWarnings(as.numeric(r$maxPoints[1] %||% 100)), grade_pct, title, course = course)
     c(named, if (!linked) "unlinked", "synced")
@@ -15431,9 +15425,10 @@ server <- function(input, output, session) {
         "Add a new gradebook item…" = "__new__"
       )
       gradebook_category_choices <- if (nrow(cats)) stats::setNames(as.character(cats$id), cats$name) else character(0)
-      sync_items <- tryCatch(unique(manual_grade_catalog()$assignment), error = function(e) character(0))
-      sync_items <- sort(sync_items[nzchar(sync_items)])
-      sync_choices <- c("All mapped assignments" = "__all__", stats::setNames(sync_items, sync_items))
+      sync_items <- manual_grade_catalog()
+      sync_items <- sync_items[order(sync_items$assignment), , drop = FALSE]
+      sync_choices <- c("All mapped assignments" = "__all__",
+                        stats::setNames(sync_items$item_key, sync_items$assignment))
 
 
       get_item_names_for_cat <- function(cat_row) {

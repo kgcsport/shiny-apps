@@ -131,6 +131,23 @@ assignment_review_gradebook_export <- function() {
   assignment_review_get("/api/admin/review/gradebook-export")
 }
 
+worker_gradebook_pct <- function(row, policy) {
+  pct <- suppressWarnings(as.numeric(row$gradePct[1] %||% NA_real_))
+  # An instructor can set a final grade independently of student submission.
+  if (identical(row$gradeSource[1], "instructor_override"))
+    return(if (is.finite(pct)) pct else NA_real_)
+
+  submitted <- identical(row$status[1], "submitted") &&
+    nzchar(row$submittedAt[1] %||% "")
+  if (identical(policy, "split_half")) {
+    scan <- nzchar(row$scanVerifiedAt[1] %||% "")
+    if (submitted && (scan || is.finite(pct))) return(100)
+    if (scan) return(50)
+    return(NA_real_)
+  }
+  if (submitted && is.finite(pct)) pct else NA_real_
+}
+
 assignment_review_assignment <- function(assignment_id) {
   assignment_review_get(paste0("/api/admin/review/assignments/",
                                utils::URLencode(as.character(assignment_id), reserved=TRUE)))

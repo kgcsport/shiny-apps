@@ -175,6 +175,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Decision Log
 
+- **2026-12-06** — Import an explicit Cloudflare instructor grade as the final percentage, including zero and scores entered before the student submits corrections. The manual and scheduled imports share this rule. Ordinary self-grades continue to use the configured grading policy. Course and roster matching, excluded items, and Classroom Economy grade protections still apply. The Sync selected picker sends the stored gradebook key, so a renamed item remains selectable.
+
 - **2026-12-06 — Candidate Question Fund replacement contract.** Append, activation, pricing, and funding remain available. Replacement archives unused candidates for the uploaded course, exam, and section. Individual removal is recoverable through the archive view. Verify inactive duplicates disappear, other scopes and funded candidates are preserved, activation excludes removed rows, restoration works, and a failed upload rolls back.
 
 - **2026-12-03** — Review Quiz scores are hidden until the answer is revealed (Kyle: "The score should be hidden until the answer is revealed"). In a live review, the Review Quiz app's leaderboard and score chip now leave out the instructor's current question until it is revealed, as the fast page already did (`review_quiz_hidden_question` in `apps/_shared/review_quiz.R`). **Unchanged:** earlier questions, self-paced scoring (the answer is shown on submission there), and the token release, which scores separately at the end. **Verification:** `tests/smoke-review-quiz-payout.R` (an open question's answers are not scored, and count once revealed); `tests/student-lite-pages.R`.
@@ -662,8 +664,10 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Work Log
 
-
 - **2026-12-06** — Put Select and Skip radio buttons on each Exam questions row. Bulk actions still accept multiple selected rows, and reordering follows selection order.
+
+- **2026-12-06** — Reproduced a skipped instructor grade through the Sync selected button with a renamed problem set and a temporary SQLite roster. `Rscript tests/critical-worker-grade-sync.R` verifies 100% and 0% overrides, ordinary drafts, selection, and protection for a Classroom Economy manual grade. Also passed the gradebook UX, per-course gradebook, and enrollments suites. In local staging image `sha256:c05ddf949f39f16b6602b5825188c4f5745338f87a5fd42d7f5512db4626593c`, synced an override against a mock Worker as an instructor and confirmed 100% in the student's Account page. The scheduled script applied the same correction from the fixture. Production verification is pending.
+
 - **2026-12-06** — Added scoped replacement uploads and bulk selection, ordering, activation, deactivation, removal, and restoration to Exam questions. Removed rows are recoverable and funding history protects questions from removal. Verified the Shiny handlers with `Rscript tests/critical-exam-question-rich-content.R`.
 
 - **2026-12-03** (Claude Code) — Review Quiz app: leaderboard leaves out the open question until the reveal.
@@ -1292,6 +1296,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-11-30 (Codex)** — Removed the mistaken Review Quiz short-answer tab/uploader and its test, added rich ZIP import and instructor previews to the existing Candidate Question Fund, and added an end-to-end regression for inactive review, activation, table/graph reveal, and answer-key exclusion. The original Review Quiz payout smoke and Candidate Question Fund regression still pass.
 
 ## Next actions
+
+Publish a release image with the grade sync fix, verify the correction in deployment staging, then promote that image and confirm the live grade using Sync selected.
 
 On the next staging image, verify the Exam questions selection and replacement controls in a browser, then confirm the resulting order in the student fund.
 

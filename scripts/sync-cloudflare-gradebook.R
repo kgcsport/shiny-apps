@@ -14,6 +14,7 @@ script_dir <- if (nzchar(script_file)) dirname(normalizePath(script_file, mustWo
 shared_sqlite <- file.path(script_dir, "..", "apps", "_shared", "sqlite.R")
 if (!file.exists(shared_sqlite)) shared_sqlite <- "/srv/shiny-server/_shared/sqlite.R"
 source(shared_sqlite, local=TRUE)
+source(file.path(dirname(shared_sqlite), "assignment_extensions.R"), local=TRUE)
 con <- connect_sqlite(shared_db_path(demo=FALSE)); on.exit(try(dbDisconnect(con), silent=TRUE), add=TRUE)
 db_query <- function(sql, params=NULL) if (is.null(params)) dbGetQuery(con,sql) else dbGetQuery(con,sql,params=params)
 db_exec <- function(sql, params=NULL) if (is.null(params)) dbExecute(con,sql) else dbExecute(con,sql,params=params)
@@ -74,22 +75,20 @@ if (nrow(rows)) for (i in seq_len(nrow(rows))) {
   uid <- roster$user_id[hit[1]]
   course <- if (linked) offerings$course[tolower(offerings$offering_id) == offering][1] else everyone$course[tolower(everyone$user_id) == tolower(uid)][1]
   catalog <- catalog_for(course %||% "")
-  item_hit <- which(catalog$item_key == worker_key(r))
+  row_key <- worker_key(r)
+  item_hit <- which(catalog$item_key == row_key)
   if (!length(item_hit)) { unmatched_key <- unmatched_key + 1L; next }
   item <- catalog$assignment[item_hit[1]]
-  if (compact(item) %in% excluded_items) { skipped <- skipped + 1L; next }
+  if (any(c(compact(item), row_key) %in% excluded_items)) { skipped <- skipped + 1L; next }
   # A manual-grade mark protects the grade in its own course.
   protected <- if (override_has_course)
     db_query("SELECT 1 FROM assignment_grade_sync_override WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND course IN (?, '') LIMIT 1;", list(uid, item, course %||% ""))
   else db_query("SELECT 1 FROM assignment_grade_sync_override WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) LIMIT 1;", list(uid, item))
   if (nrow(protected)) { skipped <- skipped + 1L; next }
-  submitted <- identical(as.character(r$status[1] %||% ""), "submitted") && nzchar(as.character(r$submittedAt[1] %||% ""))
-  scan <- nzchar(as.character(r$scanVerifiedAt[1] %||% "")); pct <- suppressWarnings(as.numeric(r$gradePct[1] %||% NA))
-  if (policy == "final_score" && (!submitted || !is.finite(pct))) next
-  if (policy == "split_half" && !scan && (!submitted || !is.finite(pct))) next
-  grade <- if (policy == "split_half") (if (submitted) 100 else if (scan) 50 else 0) else pct
+  grade <- worker_gradebook_pct(r, policy)
+  if (!is.finite(grade)) next
   existing <- db_query("SELECT 1 FROM student_grades WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND COALESCE(course,'') IN (?, '') LIMIT 1;", list(uid, item, course %||% ""))
-  if (compact(item) %in% protected_items && nrow(existing)) { skipped <- skipped + 1L; next }
+  if (any(c(compact(item), row_key) %in% protected_items) && nrow(existing)) { skipped <- skipped + 1L; next }
   upsert(uid, item, suppressWarnings(as.numeric(r$score[1] %||% NA)), suppressWarnings(as.numeric(r$maxPoints[1] %||% 100)), grade, as.character(r$assignmentTitle[1] %||% item), course %||% "")
   total <- total + 1L; if (named) by_name <- by_name + 1L; if (!linked) unlinked <- unlinked + 1L
 }

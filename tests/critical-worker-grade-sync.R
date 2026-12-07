@@ -108,4 +108,38 @@ one <- app$import_worker_grades(rbind(row("econ342-2026-fall", "PS1", "bo@test.e
 stopifnot(one[["synced"]] == 1L, one[["filtered"]] == 1L, grade("bo@test.edu", "PS2", "econ 342") == 34,
           grade("bo@test.edu", "PS1", "econ 342") == 70)                    # PS1 keeps the grade it had
 
+# The Sync selected button imports a saved override even if corrections are
+# still in draft. The picker uses the item's key after a rename.
+corrected <- rbind(
+  row("econ342-2026-fall", "PS3", "ann@test.edu", "Ann Lee", 100),
+  row("econ342-2026-fall", "PS3", "bo@test.edu", "Bo Diaz", 0),
+  row("econ342-2026-fall", "PS3", "sam1@test.edu", "Sam Roy", 60),
+  row("econ342-2026-fall", "PS2", "bo@test.edu", "Bo Diaz", 21))
+corrected$status <- "draft"
+corrected$submittedAt <- NA_character_
+corrected$gradeSource <- c("instructor_override", "instructor_override", "self_grade", "instructor_override")
+app$assignment_review_configured <- function() TRUE
+app$assignment_review_gradebook_export <- function() list(rows = corrected)
+shiny::testServer(app$server, {
+  rv$authed <- TRUE; rv$user_id <- "prof@test.edu"; rv$name <- "Prof"; rv$is_admin <- TRUE; rv$admin_role <- "super_admin"
+  rv$course <- "ECON 342"; rv$section <- "01"; rv$active_course <- "ECON 342"; rv$active_section <- "01"; rv$active_sections <- "01"
+  rv$impersonating <- FALSE; session$flushReact()
+  session$setInputs(sync_cloudflare_assignment = "ps3", sync_cloudflare_grades_btn = 1)
+  stopifnot(grade("ann@test.edu", "Problem Set 3 (taxes)", "econ 342") == 100,
+            grade("bo@test.edu", "Problem Set 3 (taxes)", "econ 342") == 0,
+            is.na(grade("sam1@test.edu", "Problem Set 3 (taxes)", "econ 342")),
+            grade("bo@test.edu", "PS2", "econ 342") == 34)
+})
+
+app$mark_grade_override("ann@test.edu", "Problem Set 3 (taxes)", course = "ECON 342")
+corrected$gradePct[1] <- 25
+corrected$status[2] <- "submitted"
+corrected$submittedAt[2] <- "2026-11-01T00:00:00Z"
+corrected$scanVerifiedAt[3] <- "2026-10-31T00:00:00Z"
+n <- app$import_worker_grades(corrected, "ECON 342", "split_half", only_key = "ps3")
+stopifnot(n[["synced"]] == 2L, n[["skipped"]] == 1L,
+          grade("ann@test.edu", "Problem Set 3 (taxes)", "econ 342") == 100,
+          grade("bo@test.edu", "Problem Set 3 (taxes)", "econ 342") == 0,
+          grade("sam1@test.edu", "Problem Set 3 (taxes)", "econ 342") == 50)
+
 cat("critical worker grade sync: PASS\n")
