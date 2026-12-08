@@ -215,6 +215,7 @@ shiny::testServer(app$server, {
   stopifnot(length(new_ids) == 3L, length(new_version) == 1L, !identical(new_version, old_version),
             grepl("replacement.csv", new_version, fixed=TRUE))
   session$setInputs(fq_version_filter=new_version)
+  session$setInputs(fq_compact=FALSE)
   table_html <- paste(as.character(output$flex_questions_table), collapse=" ")
   stopifnot(grepl(sprintf('aria-label="Select question %s"', new_ids[1]), table_html, fixed=TRUE),
             grepl(sprintf('aria-label="Skip question %s"', new_ids[1]), table_html, fixed=TRUE),

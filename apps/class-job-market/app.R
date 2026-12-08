@@ -4440,17 +4440,47 @@ fund_contribute <- function(uid, name, scope, exam_key = NULL, requested_raw = 0
   }
   fq <- chosen[[1]]
   schedule <- fq$schedule
-  qid <- as.integer(fq$next_question$id[1])
+  prompt_id <- as.integer(fq$next_question$id[1])
+  qid <- as.integer(fq$next_question$funding_question_id[1])
   # The question's number within its own exam.
   question_number <- fq$unlocked_n + 1L
   stored_cost <- suppressWarnings(as.numeric(fq$next_question$unlock_cost[1]))
   target <- if (is.finite(stored_cost) && stored_cost > 0) stored_cost else
     question_cost_for_n(question_number, schedule, fq$class_size)
   scope_key <- fq$scope_key
+  reveal <- function() {
+    if (qid != prompt_id) {
+      # The new prompt can itself be holding a later unfinished position.
+      # Exchange the two sets of pledges to keep that position intact.
+      DBI::dbExecute(con,
+        "UPDATE token_ledger
+         SET source_id=CASE (SELECT question_id FROM flex_question_contributions
+           WHERE ledger_id=token_ledger.id AND scope_key=?) WHEN ? THEN ? ELSE ? END
+         WHERE source_type='flex_question_contribution' AND id IN
+           (SELECT ledger_id FROM flex_question_contributions WHERE scope_key=? AND question_id IN (?,?));",
+        list(scope_key, qid, prompt_id, qid, scope_key, qid, prompt_id))
+      DBI::dbExecute(con,
+        "UPDATE flex_question_contributions SET question_id=CASE question_id WHEN ? THEN ? ELSE ? END
+         WHERE scope_key=? AND question_id IN (?,?);",
+        list(qid, prompt_id, qid, scope_key, qid, prompt_id))
+      DBI::dbExecute(con,
+        "DELETE FROM flex_question_scope_state WHERE scope_key=? AND question_id=?;",
+        list(scope_key, qid))
+      DBI::dbExecute(con,
+        "UPDATE flex_question_scope_state SET question_id=? WHERE scope_key=? AND question_id=?;",
+        list(qid, scope_key, prompt_id))
+    }
+    DBI::dbExecute(con,
+      "INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost,unlocked_at)
+       VALUES(?,?,?,CURRENT_TIMESTAMP)
+       ON CONFLICT(question_id,scope_key) DO UPDATE SET
+         unlock_cost=excluded.unlock_cost, unlocked_at=COALESCE(flex_question_scope_state.unlocked_at,CURRENT_TIMESTAMP);",
+      list(prompt_id, scope_key, target))
+  }
   if (!is.finite(stored_cost) || stored_cost <= 0) {
     locked <- db_exec(
       "INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost)
-       SELECT id,?,? FROM flex_questions WHERE id=? AND archived_at IS NULL AND COALESCE(active,1)=1
+       SELECT id,?,? FROM flex_questions WHERE id=? AND archived_at IS NULL
        ON CONFLICT(question_id,scope_key) DO UPDATE SET
          unlock_cost=COALESCE(flex_question_scope_state.unlock_cost,excluded.unlock_cost);",
       list(scope_key, target, qid))
@@ -4465,13 +4495,7 @@ fund_contribute <- function(uid, name, scope, exam_key = NULL, requested_raw = 0
     error=function(e) 0)
   remaining <- round_token_spend(max(0, target-funded))
   if (remaining < TOKEN_SPEND_STEP) {
-    db_exec(
-      "INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost,unlocked_at)
-       VALUES(?,?,?,CURRENT_TIMESTAMP)
-       ON CONFLICT(question_id,scope_key) DO UPDATE SET
-         unlock_cost=COALESCE(flex_question_scope_state.unlock_cost,excluded.unlock_cost),
-         unlocked_at=COALESCE(flex_question_scope_state.unlocked_at,CURRENT_TIMESTAMP);",
-      list(qid, scope_key, target))
+    reveal()
     return(done("That question was just unlocked for the class.", "message", changed = TRUE))
   }
 
@@ -4481,22 +4505,19 @@ fund_contribute <- function(uid, name, scope, exam_key = NULL, requested_raw = 0
     return(done("Not enough spendable tokens.", "error"))
   }
 
-  lid <- token_credit(uid, name, -abs(amount), 0L, "flex_question_contribution", qid,
-                      note=sprintf("Public candidate question #%d", question_number))
-  db_exec(
+  DBI::dbExecute(con,
+    "INSERT INTO token_ledger(user_id,display_name,source_type,source_id,amount,earning,note,course)
+     VALUES(?,?,'flex_question_contribution',?,?,0,?,?);",
+    list(uid, name, qid, -abs(amount), sprintf("Public candidate question #%d", question_number), gradebook_course(uid)))
+  lid <- DBI::dbGetQuery(con, "SELECT last_insert_rowid() AS id;")$id[1]
+  DBI::dbExecute(con,
     "INSERT INTO flex_question_contributions(question_id,user_id,amount,ledger_id,scope_key)
      VALUES(?,?,?,?,?);",
-    list(qid, uid, amount, as.integer(lid %||% NA_integer_), scope_key))
+    list(qid, uid, amount, as.integer(lid), scope_key))
   new_total <- round_token_spend(funded + amount)
   unlocked_now <- new_total + TOKEN_SPEND_STEP / 2 >= target
   if (unlocked_now)
-    db_exec(
-      "INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost,unlocked_at)
-       VALUES(?,?,?,CURRENT_TIMESTAMP)
-       ON CONFLICT(question_id,scope_key) DO UPDATE SET
-         unlock_cost=COALESCE(flex_question_scope_state.unlock_cost,excluded.unlock_cost),
-         unlocked_at=COALESCE(flex_question_scope_state.unlocked_at,CURRENT_TIMESTAMP);",
-      list(qid, scope_key, target))
+    reveal()
   done(if (unlocked_now)
          sprintf("You contributed %s tokens. Question #%d is now public!", fmt_token_amount(amount), question_number)
        else
@@ -4783,7 +4804,6 @@ fund_question_rows <- function(scope, active_only = TRUE, archived = FALSE) {
        AND (?='' OR trim(COALESCE(fq.course,''))='' OR LOWER(fq.course)=LOWER(?))
      ORDER BY fq.order_index ASC, fq.id ASC;",
     list(as.integer(archived), course, course)), error=function(e)data.frame())
-  if (nrow(questions) && isTRUE(active_only)) questions <- questions[as.integer(questions$active) == 1L, , drop=FALSE]
   if (nrow(questions)) questions <- questions[!nzchar(questions$section) |
                                                 norm_key(questions$section) %in% norm_key(scope$sections), , drop=FALSE]
   if (!nrow(questions)) return(questions)
@@ -4806,7 +4826,7 @@ fund_question_rows <- function(scope, active_only = TRUE, archived = FALSE) {
     "SELECT question_id, scope_key, unlock_cost, unlocked_at FROM flex_question_scope_state WHERE scope_key IN (%s);", marks),
     as.list(keys)), error=function(e)data.frame())
   paid <- tryCatch(db_query(sprintf(
-    "SELECT question_id, scope_key, COALESCE(SUM(amount),0) AS funded FROM flex_question_contributions
+    "SELECT question_id, scope_key, COALESCE(SUM(amount),0) AS funded, MIN(id) AS first_pledge FROM flex_question_contributions
      WHERE scope_key IN (%s) GROUP BY question_id, scope_key;", marks), as.list(keys)), error=function(e)data.frame())
   at <- function(rows, column, missing) vapply(seq_len(nrow(questions)), function(i) {
     hit <- if (nrow(rows)) rows[[column]][rows$question_id == questions$id[i] & rows$scope_key == questions$fund_key[i]] else NULL
@@ -4815,6 +4835,7 @@ fund_question_rows <- function(scope, active_only = TRUE, archived = FALSE) {
   questions$unlock_cost <- at(state, "unlock_cost", NA_real_)
   questions$unlocked_at <- at(state, "unlocked_at", NA_character_)
   questions$funded <- at(paid, "funded", 0)
+  first_pledge <- at(paid, "first_pledge", NA_real_)
   # The exam: the gradebook item its key names, or its tag as typed.
   catalog <- tryCatch(manual_grade_catalog(), error=function(e) data.frame(assignment=character(0), item_key=character(0)))
   tag <- trimws(as.character(ifelse(is.na(questions$exam_tag), "", questions$exam_tag)))
@@ -4822,6 +4843,31 @@ fund_question_rows <- function(scope, active_only = TRUE, archived = FALSE) {
   item_name <- catalog$assignment[match(questions$exam_item_key, catalog$item_key)]
   questions$exam_label <- ifelse(nzchar(questions$exam_item_key) & !is.na(item_name), item_name,
                                  ifelse(nzchar(tag), tag, "Candidate questions"))
+  questions$funding_question_id <- questions$id
+  public <- !is.na(questions$unlocked_at) & nzchar(questions$unlocked_at)
+  active <- questions$active == 1L
+  # An open pledge belongs to the next position in the same exam and pool.
+  # Older banks may have multiple unfinished positions after a prompt was
+  # deactivated. Serve those pledges in the order they were started.
+  if (!archived) {
+    groups <- split(seq_len(nrow(questions)), list(questions$fund_key, questions$exam_key), drop=TRUE)
+    for (rows in groups) {
+      locked <- rows[!public[rows]]
+      pledges <- locked[questions$funded[locked] > 0 | !is.na(questions$unlock_cost[locked])]
+      slots <- locked[active[locked]]
+      if (!length(pledges) || !length(slots)) next
+      pledges <- pledges[order(first_pledge[pledges], na.last=TRUE)]
+      count <- min(length(pledges), length(slots))
+      costs <- questions$unlock_cost[pledges]
+      amounts <- questions$funded[pledges]
+      questions$unlock_cost[pledges] <- NA_real_
+      questions$funded[pledges] <- 0
+      questions$unlock_cost[slots[seq_len(count)]] <- costs[seq_len(count)]
+      questions$funded[slots[seq_len(count)]] <- amounts[seq_len(count)]
+      questions$funding_question_id[slots[seq_len(count)]] <- questions$id[pledges[seq_len(count)]]
+    }
+  }
+  if (active_only) questions <- questions[active | public, , drop=FALSE]
   questions
 }
 
@@ -4880,7 +4926,8 @@ ui <- fluidPage(
             : 0;
         } else {
           rows.forEach((row, i) => {
-            row.closest('td').querySelector('input[value=skip]').checked = !selectAll;
+            const skip = row.closest('td').querySelector('input[value=skip]');
+            if (skip) skip.checked = !selectAll;
             row.checked = selectAll;
             row.dataset.order = selectAll ? i + 1 : 0;
           });
@@ -4891,6 +4938,14 @@ ui <- fluidPage(
         Shiny.setInputValue('fq_selected', selected, {priority:'event'});
       }
     ")),
+    tags$style(HTML("#flex_questions_table .fq-compact td,#flex_questions_table .fq-compact th{
+        padding:.12rem .28rem;vertical-align:middle;white-space:nowrap;line-height:1.25;font-size:.8rem}
+      #flex_questions_table .fq-compact .fq-extra{display:none}
+      #flex_questions_table .fq-compact .btn-xs{
+        min-height:24px!important;padding:.08rem .28rem!important;font-size:.73rem!important}
+      .fq-preview,.fq-version-preview{overflow:hidden;text-overflow:ellipsis}
+      .fq-preview{max-width:31vw}
+      .fq-version-preview{max-width:min(13vw,11rem)}")),
     tags$title(APP_NAME),
     tags$style(HTML(ARCADE_CSS)),
     tags$script(COOKIE_JS)
@@ -12686,11 +12741,67 @@ server <- function(input, output, session) {
     rows
   })
 
+  flex_reorderable <- function(con, rows) {
+    ids <- DBI::dbGetQuery(con,
+      "SELECT id FROM flex_questions WHERE archived_at IS NULL AND COALESCE(unlocked_at,'')=''
+       AND NOT EXISTS (SELECT 1 FROM flex_question_scope_state s
+         WHERE s.question_id=flex_questions.id AND COALESCE(s.unlocked_at,'')<>'')
+       AND NOT EXISTS (SELECT 1 FROM flex_purchases p WHERE p.question_id=flex_questions.id);")$id
+    rows[rows$id %in% ids, , drop=FALSE]
+  }
+
+  flex_reorder <- function(con, ids, position = 1L, swap = FALSE) {
+    all <- flex_question_rows(active_only=FALSE)
+    all <- all[norm_key(all$course) %in% norm_key(scoped_course()), , drop=FALSE]
+    rows <- all[match(ids, all$id), , drop=FALSE]
+    if (anyNA(rows$id) || length(unique(rows$exam_key)) != 1L || length(unique(norm_key(rows$section))) != 1L)
+      stop("Choose questions from one exam and section.")
+    ordered <- all[all$exam_key == rows$exam_key[1] & norm_key(all$section) == norm_key(rows$section[1]), , drop=FALSE]
+    movable <- flex_reorderable(con, ordered)
+    if (!all(ids %in% movable$id)) stop("Public questions keep their positions.")
+    if (anyNA(ordered$order_index) || anyDuplicated(ordered$order_index)) {
+      course_order <- DBI::dbGetQuery(con,
+        "SELECT id FROM flex_questions WHERE LOWER(TRIM(course))=LOWER(TRIM(?))
+         ORDER BY order_index,id;", list(scoped_course()))$id
+      ordered$order_index <- match(ordered$id, course_order)
+      for (i in seq_along(course_order))
+        DBI::dbExecute(con, "UPDATE flex_questions SET order_index=? WHERE id=?;", params=list(i, course_order[i]))
+    }
+    index <- which(ordered$id %in% movable$id)
+    if (swap) {
+      if (length(ids) != 2L) stop("Select exactly two questions to swap.")
+      replacement <- movable$id
+      replacement[match(ids, replacement)] <- rev(ids)
+    } else {
+      available <- setdiff(movable$id, ids)
+      position <- min(nrow(ordered), max(1L, position))
+      after <- min(sum(index < position), length(available))
+      replacement <- append(available, ids, after=after)
+    }
+    for (i in seq_along(index))
+      DBI::dbExecute(con, "UPDATE flex_questions SET order_index=? WHERE id=?;",
+                     params=list(ordered$order_index[index[i]], replacement[i]))
+    length(ids)
+  }
+
+  observeEvent(input$fq_move_position, {
+    req(rv$is_admin, !rv$impersonating, nzchar(scoped_course()), !isTRUE(input$fq_show_archive))
+    move <- input$fq_move_position
+    id <- suppressWarnings(as.integer(move$id))
+    position <- suppressWarnings(as.integer(move$position))
+    req(length(id) == 1L, length(position) == 1L, !is.na(id), !is.na(position))
+    con <- dm$get_con()
+    changed <- tryCatch(DBI::dbWithTransaction(con, flex_reorder(con, id, position)),
+                        error=function(e) { showNotification(conditionMessage(e), type="error"); NULL })
+    if (is.null(changed)) return()
+    rv$flex_ver <- rv$flex_ver + 1L
+  }, ignoreInit=TRUE)
+
   observeEvent(input$fq_manage_action, {
     req(rv$is_admin, !rv$impersonating, nzchar(scoped_course()))
     action <- input$fq_manage_action
     archived <- isTRUE(input$fq_show_archive)
-    if (!(action %in% if (archived) "restore" else c("activate", "deactivate", "remove", "reorder"))) return()
+    if (!(action %in% if (archived) "restore" else c("activate", "deactivate", "remove", "reorder", "swap"))) return()
     fqs <- flex_managed_rows()
     own <- fqs[norm_key(fqs$course) %in% norm_key(scoped_course()), , drop=FALSE]
     ids <- intersect(as.character(input$fq_selected), as.character(own$id))
@@ -12699,19 +12810,8 @@ server <- function(input, output, session) {
     }
     con <- dm$get_con()
     changed <- tryCatch(DBI::dbWithTransaction(con, {
-      if (identical(action, "reorder")) {
-        selected <- own[match(ids, own$id), , drop=FALSE]
-        if (length(unique(selected$exam_key)) != 1L || length(unique(norm_key(selected$section))) != 1L)
-          stop("Select questions from one exam and section scope to reorder them.")
-        ordered <- own[own$exam_key == selected$exam_key[1] & norm_key(own$section) == norm_key(selected$section[1]), , drop=FALSE]
-        unused <- DBI::dbGetQuery(con, paste("SELECT id FROM flex_questions WHERE archived_at IS NULL AND", flex_unused_sql))$id
-        ordered <- ordered[ordered$id %in% unused, , drop=FALSE]
-        if (!all(ids %in% ordered$id)) stop("Questions with funding or reveal history keep their queue positions.")
-        new_order <- c(ids, setdiff(as.character(ordered$id), ids))
-        for (i in seq_along(new_order))
-          DBI::dbExecute(con, "UPDATE flex_questions SET order_index=? WHERE id=?;",
-                         params=list(ordered$order_index[i], as.integer(new_order[i])))
-        length(ids)
+      if (action %in% c("reorder", "swap")) {
+        flex_reorder(con, as.integer(ids), swap=identical(action, "swap"))
       } else {
         assignment <- switch(action, activate="active=1", deactivate="active=0",
                              remove="archived_at=CURRENT_TIMESTAMP", restore="archived_at=NULL, active=0")
@@ -12746,7 +12846,9 @@ server <- function(input, output, session) {
             onclick="if(confirm('Remove selected unused questions? You can restore them from Show removed questions.')) Shiny.setInputValue('fq_manage_action','remove',{priority:'event'});"),
           tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Move selected to front",
             onclick="Shiny.setInputValue('fq_manage_action','reorder',{priority:'event'});"),
-          tags$p(style="font-size:.82rem;", "To reorder, select questions from one exam and section in the desired order, then move them to the front of the unused questions.")
+          tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Swap selected",
+            onclick="Shiny.setInputValue('fq_manage_action','swap',{priority:'event'});"),
+          tags$p(style="font-size:.82rem;margin:.2rem 0;", "Edit a bank position or select two questions to swap. Pledges follow the active queue.")
       )
     }
   })
@@ -12756,49 +12858,74 @@ server <- function(input, output, session) {
     selected <- as.character(isolate(input$fq_selected))
     course <- norm_key(scoped_course())
     chosen <- trimws(as.character(input$flex_exam_batch_tag %||% ""))
+    compact <- !identical(input$fq_compact, FALSE)
+    all <- flex_question_rows(active_only=FALSE, archived=isTRUE(input$fq_show_archive))
+    if (nrow(all)) {
+      same_bank <- list(norm_key(all$course), all$exam_key, norm_key(all$section))
+      all$position <- ave(seq_len(nrow(all)), same_bank[[1]], same_bank[[2]], same_bank[[3]], FUN=seq_along)
+      all$bank_size <- ave(all$position, same_bank[[1]], same_bank[[2]], same_bank[[3]], FUN=length)
+      all$queue_position <- NA_integer_
+      if (!isTRUE(input$fq_show_archive)) {
+        for (fund in flex_question_state()$funds) {
+          ids <- c(fund$unlocked$id, setdiff(fund$questions$id, fund$unlocked$id))
+          all$queue_position[match(ids, all$id)] <- seq_along(ids)
+        }
+      }
+    }
+    movable <- if (!isTRUE(input$fq_show_archive) && nrow(fqs))
+      flex_reorderable(dm$get_con(), fqs)$id else integer(0)
     tagList(
       if (nzchar(chosen)) tags$p(style = "color:#666;font-size:.82rem;margin:0 0 .3rem;",
         sprintf("Showing %d question%s for %s.", nrow(fqs),
                 if (nrow(fqs) == 1L) "" else "s", if (identical(chosen, "__none__")) "no exam" else chosen)),
       if (nrow(fqs)) {
-        tags$table(class = "table table-sm",
+        tags$table(class = paste("table table-sm", if (compact) "fq-compact"),
           tags$thead(tags$tr(
-            tags$th("Selection"),tags$th("ID"),tags$th("Question"),tags$th("Version"),tags$th("Topic"),tags$th("Draw chance"),
+            tags$th("Select"),tags$th("Bank position"),tags$th("Question"),tags$th("Version"),tags$th("Topic", class="fq-extra"),tags$th("Draw chance", class="fq-extra"),
             tags$th("Exam"),tags$th("Funding"),tags$th("Status"),tags$th("Edit / activation")
           )),
           tags$tbody(lapply(seq_len(nrow(fqs)), function(i) {
             r <- fqs[i, ]
             is_active <- isTRUE(as.integer(r$active %||% 1L) == 1L)
             selection_order <- match(as.character(r$id), selected, nomatch=0L)
+            position <- all$position[match(r$id, all$id)]
+            queue_position <- all$queue_position[match(r$id, all$id)]
             tags$tr(
               tags$td(style="white-space:nowrap;",
                 if (nzchar(course) && norm_key(r$course) %in% course)
-                  lapply(c("select", "skip"), function(choice) {
+                  lapply(if (compact) "select" else c("select", "skip"), function(choice) {
                     selecting <- identical(choice, "select")
                     tags$label(style="display:block;font-weight:400;",
-                      tags$input(type="radio", name=paste0("fq_pick_", r$id), value=choice,
+                      tags$input(type=if (compact) "checkbox" else "radio", name=paste0("fq_pick_", r$id), value=choice,
                         class=if (selecting) "fq-select-row" else NULL,
                         `data-question-id`=r$id, `data-order`=if (selecting) selection_order else NULL,
                         `aria-label`=paste(if (selecting) "Select" else "Skip", "question", r$id),
                         checked=if (selecting == (selection_order > 0L)) NA else NULL,
                         onchange="flexQuestionSelection(this);"),
-                      if (selecting) " Select" else " Skip")
+                      if (!compact) if (selecting) " Select" else " Skip")
                   })),
-              tags$td(style = "color:#888;width:2rem;", r$id),
+              tags$td(
+                if (r$id %in% movable && norm_key(r$course) %in% course)
+                  tags$input(type="number", min=1L, max=all$bank_size[match(r$id, all$id)], value=position,
+                    style="width:3.1rem;", `aria-label`=sprintf("Position for question %s", r$id),
+                    onchange=sprintf("Shiny.setInputValue('fq_move_position',{id:%d,position:this.value},{priority:'event'});", r$id))
+                else position),
               tags$td(style = "font-size:.85rem;max-width:28rem;word-break:break-word;",
-                      r$question_text %||% "",
-                      flex_question_exhibit_ui(r$exhibit_json),
-                      if (nzchar(as.character(r$model_answer %||% "")))
+                      if (compact) tags$div(class="fq-preview", title=r$question_text, r$question_text)
+                      else r$question_text %||% "",
+                      if (!compact) flex_question_exhibit_ui(r$exhibit_json),
+                      if (!compact && nzchar(as.character(r$model_answer %||% "")))
                         tags$details(
                           tags$summary(style="cursor:pointer;color:#951829;font-weight:600;",
                                        "Instructor answer & rubric"),
                           flex_question_rubric_ui(r$model_answer, r$rubric_json)),
-                      if (nzchar(as.character(r$bank_question_id %||% "")))
+                      if (!compact && nzchar(as.character(r$bank_question_id %||% "")))
                         tags$small(style="color:#888;",
                                    paste(r$bank_id %||% "", r$bank_question_id, sep=" · "))),
-              tags$td(style = "font-size:.82rem;overflow-wrap:anywhere;", r$version),
-              tags$td(style = "font-size:.82rem;color:#555;",r$topic %||% "—"),
-              tags$td(style = "font-size:.82rem;white-space:nowrap;",
+              tags$td(style = "font-size:.82rem;overflow-wrap:anywhere;",
+                      if (compact) tags$div(class="fq-version-preview", title=r$version, r$version) else r$version),
+              tags$td(class="fq-extra", style = "font-size:.82rem;color:#555;",r$topic %||% "—"),
+              tags$td(class="fq-extra", style = "font-size:.82rem;white-space:nowrap;",
                       if (is.finite(as.numeric(r$draw_count)) &&
                           is.finite(as.numeric(r$pool_size)) &&
                           as.numeric(r$pool_size)>0)
@@ -12814,7 +12941,9 @@ server <- function(input, output, session) {
                       else if (as.numeric(r$funded %||% 0) > 0)
                         sprintf("%g / %g", as.numeric(r$funded), as.numeric(r$unlock_cost %||% 0))
                       else "Locked"),
-              tags$td(if (isTRUE(input$fq_show_archive)) "Removed" else if (is_active) "Active" else "Inactive"),
+              tags$td(if (isTRUE(input$fq_show_archive)) "Removed"
+                      else if (!is.na(queue_position)) sprintf("#%d", queue_position)
+                      else "Inactive"),
               tags$td(if (!isTRUE(input$fq_show_archive)) tagList(
                 tags$button(
                   class = "btn btn-xs btn-outline-primary",
@@ -12967,12 +13096,22 @@ server <- function(input, output, session) {
     }
     exam <- flex_exam_fields(input$edit_fq_exam)
     section <- trimws(input$edit_fq_section %||% "")
-    db_exec(
-      "UPDATE flex_questions SET question_text=?,exam_tag=?,exam_item_key=?,section=?,topic=?,draw_group=?,draw_count=?,pool_size=? WHERE id=? AND archived_at IS NULL;",
+    saved <- db_exec(paste(
+      "UPDATE flex_questions SET question_text=?,exam_tag=?,exam_item_key=?,section=?,topic=?,draw_group=?,draw_count=?,pool_size=?
+       WHERE id=? AND archived_at IS NULL
+         AND (?='' OR TRIM(COALESCE(course,''))='' OR LOWER(course)=LOWER(?))
+         AND ((COALESCE(exam_item_key,'')=COALESCE(?,'')
+         AND (COALESCE(exam_item_key,'')<>'' OR LOWER(TRIM(COALESCE(exam_tag,'')))=LOWER(TRIM(COALESCE(?,''))))
+         AND LOWER(TRIM(COALESCE(section,'')))=LOWER(?)) OR", flex_unused_sql, ")"),
       list(txt, exam$tag, exam$key, if (nzchar(section)) section else NA_character_,
            trimws(input$edit_fq_topic %||% "") %||% NA_character_,
            trimws(input$edit_fq_draw_group %||% "") %||% NA_character_,
-           draw_count, pool_size, qid))
+           draw_count, pool_size, qid, scoped_course(), scoped_course(), exam$key, exam$tag, section))
+    if (saved < 1L) {
+      showNotification(if (saved == 0L) "A question with pledge or reveal history must stay in its exam and section."
+                       else "Could not save the question.", type="error")
+      return()
+    }
     removeModal()
     rv$flex_ver <- rv$flex_ver + 1L
     showNotification("Question updated.", type="message")
@@ -15314,77 +15453,6 @@ server <- function(input, output, session) {
                        if (nzchar(scope_course)) scope_course else "the selected class",
                        paste(scoped_sections(), collapse=", "))),
 
-        tags$h6(style = "font-weight:700;", "Upload question bank"),
-        tags$p(style = "color:#555;font-size:.85rem;",
-               "Choose a Candidate Question Fund ZIP, CSV, or plain-text file. ZIPs can include exhibits, private answers, and rubrics."),
-        fileInput("upload_flex_questions", NULL,
-                  accept = c(".zip", ".txt", ".md", ".csv"),
-                  buttonLabel = "Choose file", placeholder = "No file chosen"),
-        fluidRow(
-          column(6, selectInput("upload_fq_exam", "Default exam", choices = flex_exam_choices(),
-                                selected = isolate(input$upload_fq_exam) %||% "")),
-          column(6, selectInput("upload_fq_section", "Default section", choices = flex_section_choices(),
-                                selected = isolate(input$upload_fq_section) %||% ""))
-        ),
-        checkboxInput("fq_activate_upload", "Activate uploaded questions immediately",
-                      value = isTRUE(isolate(input$fq_activate_upload))),
-        actionButton("upload_flex_questions_btn", "Append questions", class = "btn btn-sm btn-primary"),
-        " ",
-        tags$button(type = "button", class = "btn btn-sm btn-outline-danger",
-          onclick = "if (confirm('Replace the unused questions for the exams and sections in this upload? Questions with funding or reveal history will stay. You can restore archived questions from Show removed questions.')) Shiny.setInputValue('replace_flex_questions_btn', true, {priority:'event'});",
-          "Replace all questions"),
-        tags$p(style = "color:#666;font-size:.82rem;margin-top:.4rem;",
-               "Replacement archives unused questions for each exam and section in the upload. Exam and section values in CSV rows override the defaults. Questions with funding or reveal history stay in place."),
-        tags$hr(),
-
-        # Price schedule
-        tags$h6(style = "font-weight:700;margin-top:.75rem;", "Price Schedule"),
-        textInput("flex_cost_input", NULL, value = cur_schedule, width = "100%",
-                  placeholder = "e.g. 20,25,40,65  or  N*(1+(q/2)^2)"),
-        checkboxInput("flex_hide_schedule_input", "Hide the price schedule from students",
-                       value = flex_cost_schedule_hidden_for_scope()),
-        tags$p(style = "color:#888;font-size:.82em;margin-top:-.4rem;",
-          tags$b("Table:"), " comma-separated scope-wide thresholds in order (e.g. ",
-          tags$code("20,25,40,65"), ") — the final step continues beyond the list. ",
-          tags$b("Expression:"), " arithmetic in ", tags$code("q"), " and ", tags$code("N"),
-          ", where q is the number already public and N is the active class size (e.g. ",
-          tags$code("N*(1+(q/2)^2)"), ")."),
-        actionButton("save_flex_cost_btn", "Save schedule", class = "btn btn-sm btn-primary"),
-        # Live preview of first 8 question costs
-        {
-          sched_preview <- parse_flex_cost(cur_schedule)
-          preview_n <- max(1L, flex_roster_size())
-          costs_preview <- sapply(1:8, function(i)
-            question_cost_for_n(i, cur_schedule, class_size=preview_n))
-          tags$div(style = "margin-top:.6rem;",
-            tags$p(style = "font-size:.82em;color:#555;margin-bottom:.2rem;font-weight:600;",
-                   sprintf("Preview for N = %d (first 8 questions):", preview_n)),
-            div(style = "display:flex;gap:.4rem;flex-wrap:wrap;",
-              lapply(seq_along(costs_preview), function(i)
-                div(style = "background:#f0f4f8;border-radius:5px;padding:.2rem .5rem;font-size:.82rem;text-align:center;min-width:3rem;",
-                  div(style = "color:#888;font-size:.72rem;", paste0("Q", i)),
-                  div(style = "font-weight:600;", costs_preview[i])
-                )
-              )
-            )
-          )
-        },
-        tags$hr(),
-
-        # Each exam is funded and priced on its own.
-        if (nrow(exams) > 0L) tagList(
-          tags$h6(style = "font-weight:700;margin-top:.75rem;", "Price schedule by exam"),
-          tags$p(style = "color:#555;font-size:.82rem;margin:.25rem 0 .4rem;",
-                 "Each exam has its own fund and its own count of revealed questions. Leave a box empty to use the schedule above for that exam. A price already started keeps the price it started with."),
-          lapply(seq_len(nrow(exams)), function(i)
-            textInput(paste0("flex_cost_exam__", gradebook_key_of(exams$exam_key[i])), exams$exam_label[i],
-                      value = trimws(as.character(get_scoped_setting(flex_exam_schedule_key(exams$exam_key[i]), "") %||% "")),
-                      width = "100%", placeholder = "Same as the schedule above")),
-          actionButton("save_flex_exam_costs_btn", "Save exam schedules", class = "btn btn-sm btn-primary")),
-        if (length(unlinked)) div(class = "alert alert-warning", style = "margin-top:.75rem;",
-          sprintf("These exam names are not items in this course's gradebook: %s. Their questions are still funded as before. Edit each question and choose its exam to link it.",
-                  paste(unlinked, collapse = ", "))),
-
         # Exam-tag batches use the same tag stored with each question.
         {
           exam_tags <- sort(unique(trimws(as.character(fqs$exam_tag %||% character(0)))))
@@ -15425,6 +15493,7 @@ server <- function(input, output, session) {
                       choices=c("All versions" = "", stats::setNames(versions, versions)),
                       selected=if (chosen %in% versions) chosen else "")
         },
+        checkboxInput("fq_compact", "Compact question list", value=!identical(isolate(input$fq_compact), FALSE)),
         checkboxInput("fq_show_archive", "Show removed questions", value=isTRUE(isolate(input$fq_show_archive))),
         tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Select all shown",
                     onclick="flexQuestionSelection(null, true);"),
@@ -15432,6 +15501,82 @@ server <- function(input, output, session) {
                     onclick="flexQuestionSelection(null, false);"),
         uiOutput("flex_question_actions"),
         uiOutput("flex_questions_table"),
+
+        tags$details(
+          tags$summary("Upload questions and set prices"),
+          tagList(
+            tags$h6(style = "font-weight:700;", "Upload question bank"),
+            tags$p(style = "color:#555;font-size:.85rem;",
+                   "Choose a Candidate Question Fund ZIP, CSV, or plain-text file. ZIPs can include exhibits, private answers, and rubrics."),
+            fileInput("upload_flex_questions", NULL,
+                      accept = c(".zip", ".txt", ".md", ".csv"),
+                      buttonLabel = "Choose file", placeholder = "No file chosen"),
+            fluidRow(
+              column(6, selectInput("upload_fq_exam", "Default exam", choices = flex_exam_choices(),
+                                    selected = isolate(input$upload_fq_exam) %||% "")),
+              column(6, selectInput("upload_fq_section", "Default section", choices = flex_section_choices(),
+                                    selected = isolate(input$upload_fq_section) %||% ""))
+            ),
+            checkboxInput("fq_activate_upload", "Activate uploaded questions immediately",
+                          value = isTRUE(isolate(input$fq_activate_upload))),
+            actionButton("upload_flex_questions_btn", "Append questions", class = "btn btn-sm btn-primary"),
+            " ",
+            tags$button(type = "button", class = "btn btn-sm btn-outline-danger",
+              onclick = "if (confirm('Replace the unused questions for the exams and sections in this upload? Questions with funding or reveal history will stay. You can restore archived questions from Show removed questions.')) Shiny.setInputValue('replace_flex_questions_btn', true, {priority:'event'});",
+              "Replace all questions"),
+            tags$p(style = "color:#666;font-size:.82rem;margin-top:.4rem;",
+                   "Replacement archives unused questions for each exam and section in the upload. Exam and section values in CSV rows override the defaults. Questions with funding or reveal history stay in place."),
+            tags$hr(),
+
+            # Price schedule
+            tags$h6(style = "font-weight:700;margin-top:.75rem;", "Price Schedule"),
+            textInput("flex_cost_input", NULL, value = cur_schedule, width = "100%",
+                      placeholder = "e.g. 20,25,40,65  or  N*(1+(q/2)^2)"),
+            checkboxInput("flex_hide_schedule_input", "Hide the price schedule from students",
+                           value = flex_cost_schedule_hidden_for_scope()),
+            tags$p(style = "color:#888;font-size:.82em;margin-top:-.4rem;",
+              tags$b("Table:"), " comma-separated scope-wide thresholds in order (e.g. ",
+              tags$code("20,25,40,65"), ") — the final step continues beyond the list. ",
+              tags$b("Expression:"), " arithmetic in ", tags$code("q"), " and ", tags$code("N"),
+              ", where q is the number already public and N is the active class size (e.g. ",
+              tags$code("N*(1+(q/2)^2)"), ")."),
+            actionButton("save_flex_cost_btn", "Save schedule", class = "btn btn-sm btn-primary"),
+            # Live preview of first 8 question costs
+            {
+              sched_preview <- parse_flex_cost(cur_schedule)
+              preview_n <- max(1L, flex_roster_size())
+              costs_preview <- sapply(1:8, function(i)
+                question_cost_for_n(i, cur_schedule, class_size=preview_n))
+              tags$div(style = "margin-top:.6rem;",
+                tags$p(style = "font-size:.82em;color:#555;margin-bottom:.2rem;font-weight:600;",
+                       sprintf("Preview for N = %d (first 8 questions):", preview_n)),
+                div(style = "display:flex;gap:.4rem;flex-wrap:wrap;",
+                  lapply(seq_along(costs_preview), function(i)
+                    div(style = "background:#f0f4f8;border-radius:5px;padding:.2rem .5rem;font-size:.82rem;text-align:center;min-width:3rem;",
+                      div(style = "color:#888;font-size:.72rem;", paste0("Q", i)),
+                      div(style = "font-weight:600;", costs_preview[i])
+                    )
+                  )
+                )
+              )
+            },
+            tags$hr(),
+
+            # Each exam is funded and priced on its own.
+            if (nrow(exams) > 0L) tagList(
+              tags$h6(style = "font-weight:700;margin-top:.75rem;", "Price schedule by exam"),
+              tags$p(style = "color:#555;font-size:.82rem;margin:.25rem 0 .4rem;",
+                     "Each exam has its own fund and its own count of revealed questions. Leave a box empty to use the schedule above for that exam. A price already started keeps the price it started with."),
+              lapply(seq_len(nrow(exams)), function(i)
+                textInput(paste0("flex_cost_exam__", gradebook_key_of(exams$exam_key[i])), exams$exam_label[i],
+                          value = trimws(as.character(get_scoped_setting(flex_exam_schedule_key(exams$exam_key[i]), "") %||% "")),
+                          width = "100%", placeholder = "Same as the schedule above")),
+              actionButton("save_flex_exam_costs_btn", "Save exam schedules", class = "btn btn-sm btn-primary")),
+            if (length(unlinked)) div(class = "alert alert-warning", style = "margin-top:.75rem;",
+              sprintf("These exam names are not items in this course's gradebook: %s. Their questions are still funded as before. Edit each question and choose its exam to link it.",
+                      paste(unlinked, collapse = ", ")))
+          )
+        ),
 
         # Manual add
         tags$details(
@@ -17033,22 +17178,42 @@ server <- function(input, output, session) {
   )
   output$dl_flex_purchases <- downloadHandler(
     filename = function() paste0("flex_question_contributions_", Sys.Date(), ".csv"),
-    content  = function(file) write_export_csv(tryCatch(db_query(sprintf(
-      "SELECT fqc.id, fqc.scope_key, u.display_name AS student, fqc.user_id,
-              u.course,u.section,fq.order_index AS question_num,fq.question_text,
-              fqc.amount AS tokens_contributed,fqc.contributed_at,
-              fqs.unlock_cost,fqs.unlocked_at,
-              COALESCE(fq.exam_tag,'') AS exam, COALESCE(fq.exam_item_key,'') AS exam_item_key,
-              COALESCE(fq.section,'') AS question_section
-       FROM flex_question_contributions fqc
-       LEFT JOIN users u ON u.user_id=fqc.user_id
-       LEFT JOIN flex_questions fq ON fq.id=fqc.question_id
-       LEFT JOIN flex_question_scope_state fqs
-         ON fqs.question_id=fqc.question_id AND fqs.scope_key=fqc.scope_key
-       WHERE fqc.scope_key IN (%s)
-       ORDER BY fqc.contributed_at DESC;", paste(rep("?", length(flex_fund_keys())), collapse=",")),
-      as.list(flex_fund_keys())), error=function(e)data.frame()),
-      file, row.names = FALSE)
+    content = function(file) {
+      scopes <- flex_fund_keys()
+      rows <- db_query(sprintf(
+        "SELECT fqc.id, fqc.scope_key, u.display_name AS student, fqc.user_id,
+                u.course,u.section,fq.order_index AS question_num,fq.question_text,
+                fqc.amount AS tokens_contributed,fqc.contributed_at,
+                fqs.unlock_cost,fqs.unlocked_at,
+                COALESCE(fq.exam_tag,'') AS exam, COALESCE(fq.exam_item_key,'') AS exam_item_key,
+                COALESCE(fq.section,'') AS question_section, fqc.question_id
+         FROM flex_question_contributions fqc
+         LEFT JOIN users u ON u.user_id=fqc.user_id
+         LEFT JOIN flex_questions fq ON fq.id=fqc.question_id
+         LEFT JOIN flex_question_scope_state fqs
+           ON fqs.question_id=fqc.question_id AND fqs.scope_key=fqc.scope_key
+         WHERE fqc.scope_key IN (%s)
+         ORDER BY fqc.contributed_at DESC;", paste(rep("?", length(scopes)), collapse=",")),
+        as.list(scopes))
+      if (nrow(rows)) {
+        pending <- is.na(rows$unlocked_at) | !nzchar(rows$unlocked_at)
+        rows$pledge_status <- ifelse(pending, "Awaiting an active question", "Public")
+        rows$question_num[pending] <- NA_integer_
+        rows$question_text[pending] <- NA_character_
+        for (fund in flex_question_state()$funds) {
+          active <- fund$questions[is.na(fund$questions$unlocked_at), , drop=FALSE]
+          for (i in which(active$funded > 0)) {
+            matches <- which(pending & rows$scope_key == active$fund_key[i] &
+                               rows$question_id == active$funding_question_id[i])
+            rows$question_num[matches] <- fund$unlocked_n + i
+            rows$question_text[matches] <- active$question_text[i]
+            rows$pledge_status[matches] <- "Pending"
+          }
+        }
+      }
+      rows$question_id <- NULL
+      write_export_csv(rows, file, row.names=FALSE)
+    }
   )
   output$dl_app_bids <- downloadHandler(
     filename = function() paste0("application_bids_", Sys.Date(), ".csv"),

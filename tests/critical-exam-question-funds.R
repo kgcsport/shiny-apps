@@ -222,4 +222,70 @@ shiny::testServer(app$server, {
   stopifnot(app$db_query("SELECT COUNT(*) n FROM flex_questions WHERE COALESCE(active,1)=1;")$n == active_before)
 })
 
+# An existing pledge follows an exam's next position through the instructor's
+# per-row toggle, position change, a period with no active rows, and reveal.
+queue_ids <- vapply(seq_len(12), function(i) question(sprintf("Queue prompt %02d", i), "Queue exam"), integer(1))
+for (id in queue_ids)
+  app$db_exec("UPDATE flex_questions SET section='01' WHERE id=?;", list(id))
+queue_key <- "tag:queue exam"
+shiny::testServer(app$server, {
+  as_student(rv, session, "a2@test.edu", "ECON 101", "01")
+  session$setInputs(`flex_contribution__tagqueueexam`=0.75, `submit_flex_contribution__tagqueueexam`=1L)
+  queue <- fund(flex_question_state(), queue_key)
+  stopifnot(queue$next_question$id == queue_ids[1], near(queue$funded, 0.75))
+})
+shiny::testServer(app$server, {
+  as_admin(rv, session)
+  session$setInputs(flex_exam_batch_tag="Queue exam")
+  html <- as.character(output$flex_questions_table$html)
+  stopifnot(grepl("fq-compact", html, fixed=TRUE),
+            length(gregexpr('type="number"', html, fixed=TRUE)[[1]]) == 12L,
+            length(gregexpr('max="12"', html, fixed=TRUE)[[1]]) == 12L,
+            !grepl("<th>ID</th>", html, fixed=TRUE))
+  session$setInputs(toggle_flex_question_active_btn=queue_ids[1])
+  queue <- fund(flex_question_state(), queue_key)
+  stopifnot(queue$next_question$id == queue_ids[2], near(queue$funded, 0.75), near(queue$target, 2))
+  session$setInputs(fq_move_position=list(id=queue_ids[3], position=1L))
+  queue <- fund(flex_question_state(), queue_key)
+  stopifnot(queue$next_question$id == queue_ids[3], near(queue$funded, 0.75), near(queue$target, 2))
+  session$setInputs(fq_selected=queue_ids[3:4], fq_manage_action="swap")
+  queue <- fund(flex_question_state(), queue_key)
+  stopifnot(queue$next_question$id == queue_ids[4], near(queue$funded, 0.75))
+  session$setInputs(fq_selected=queue_ids[3:4], fq_manage_action="swap")
+  queue <- fund(flex_question_state(), queue_key)
+  stopifnot(queue$next_question$id == queue_ids[3], near(queue$funded, 0.75))
+  report <- read.csv(output$dl_flex_purchases, stringsAsFactors=FALSE)
+  pending <- report[report$exam == "Queue exam", , drop=FALSE]
+  stopifnot(nrow(pending) == 1L, pending$question_num == 1L,
+            pending$question_text == "Queue prompt 03", pending$pledge_status == "Pending")
+  session$setInputs(deactivate_flex_exam_batch_btn=1L)
+  stopifnot(!queue_key %in% vapply(flex_question_state()$funds, function(f) f$exam_key, ""),
+            near(app$db_query("SELECT SUM(amount) total FROM flex_question_contributions WHERE question_id=?;", list(queue_ids[1]))$total, 0.75))
+  report <- read.csv(output$dl_flex_purchases, stringsAsFactors=FALSE)
+  pending <- report[report$exam == "Queue exam", , drop=FALSE]
+  stopifnot(nrow(pending) == 1L, is.na(pending$question_num),
+            pending$pledge_status == "Awaiting an active question")
+  session$setInputs(fq_selected=queue_ids[2:3], fq_manage_action="activate")
+  queue <- fund(flex_question_state(), queue_key)
+  stopifnot(queue$next_question$id == queue_ids[3], near(queue$funded, 0.75))
+})
+shiny::testServer(app$server, {
+  as_student(rv, session, "a2@test.edu", "ECON 101", "01")
+  session$setInputs(`flex_contribution__tagqueueexam`=99, `submit_flex_contribution__tagqueueexam`=1L)
+  queue <- fund(flex_question_state(), queue_key)
+  stopifnot(identical(queue$unlocked$id, queue_ids[3]), queue$next_question$id == queue_ids[2], near(queue$funded, 0))
+})
+receipts <- app$db_query(
+  "SELECT c.question_id, c.amount, l.source_id FROM flex_question_contributions c
+   JOIN token_ledger l ON l.id=c.ledger_id WHERE c.question_id IN (?,?);",
+  list(queue_ids[1], queue_ids[3]))
+stopifnot(nrow(receipts) == 2L, all(receipts$question_id == queue_ids[3]),
+          all(receipts$source_id == queue_ids[3]), near(sum(receipts$amount), 2))
+shiny::testServer(app$server, {
+  as_admin(rv, session)
+  session$setInputs(toggle_flex_question_active_btn=queue_ids[3])
+  queue <- fund(flex_question_state(), queue_key)
+  stopifnot(identical(queue$unlocked$id, queue_ids[3]), queue$next_question$id == queue_ids[2])
+})
+
 cat("critical exam question funds: PASS\n")

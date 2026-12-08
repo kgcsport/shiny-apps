@@ -184,7 +184,14 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - Preserve the game picker, authorized instructor controls, scope of active games, and saved game rounds. Turning a game off clears the class or section's Active Now card.
 - Give Games & Demos an Off button that clears the active game regardless of the picker value. Check the Games & Demos and Settings actions, student view, other sections, and a rejected database write.
 
+## Candidate question queue (2026-12-08)
+
+- Keep revealed prompts, their purchase history, locked prices, student balances, and separate exam and funding scopes. Deactivating or reordering an unrevealed prompt must leave pledges in the same fund and carry them to the next eligible position.
+- Give the instructor compact prompt previews and editable positions within each exam and section. Verify older inactive prompts with pending pledges, reordering, the last active prompt being turned off, and a later reveal.
+
 ## Decision Log
+
+- **2026-12-08** — Pending Candidate Question Fund pledges and locked prices follow the next unrevealed position within the same exam and funding pool. An empty active queue holds its pledges until a prompt returns. The prompt shown at reveal keeps the completed receipts. The question table has local exam and section positions, exact swaps, and a compact view.
 
 - **2026-12-08** — Give Games & Demos a dedicated Turn off active game button. It clears only the active slot in the selected scope and reports a rejected write as an error.
 
@@ -692,6 +699,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-08** — On isolated image `5c590a271c9b`, Chromium displayed 12 compact rows and moved the pledge after a per-row deactivation and a local position edit. The exam funding regression covers exact swaps, held pledges, export positions, reveal receipts, and preserving a public prompt. The rich content, Settings, and Class Job Market smoke suites passed.
 
 - **2026-12-08** — On local staging image `42dfb87cb4ca`, an instructor switched Review Quiz on and off twice while a separate student browser session watched the Active Now card appear and disappear. The activation regression covers both instructor controls, section isolation, and an injected write failure. The game navigation and Class Job Market smoke tests passed.
 
