@@ -189,7 +189,14 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - Keep revealed prompts, their purchase history, locked prices, student balances, and separate exam and funding scopes. Deactivating or reordering an unrevealed prompt must leave pledges in the same fund and carry them to the next eligible position.
 - Give the instructor compact prompt previews and editable positions within each exam and section. Verify older inactive prompts with pending pledges, reordering, the last active prompt being turned off, and a later reveal.
 
+## Candidate question queue removal (2026-12-08)
+
+- Use one Remove from queue action for unrevealed questions and let instructors add archived prompts directly back to the queue. Uploaded drafts remain available for review. Removing a finished exam hides its prompts and retains completed purchases.
+- Verify that pending pledges and locked prices survive an archive, an empty queue, reactivation, and the eventual reveal. Check compact rows and drag ordering against the same local exam and section positions as keyboard ordering.
+
 ## Decision Log
+
+- **2026-12-08** — Student candidate-question views show only exams with active questions and only active prompts within them. Hidden reveals still count toward the exam's cumulative prices and stay in the purchase records. Remove from queue archives the prompt, including one with funding or a completed reveal, and Add back restores it as active. Pending pledges stay in the same exam and pool.
 
 - **2026-12-08** — Pending Candidate Question Fund pledges and locked prices follow the next unrevealed position within the same exam and funding pool. An empty active queue holds its pledges until a prompt returns. The prompt shown at reveal keeps the completed receipts. The question table has local exam and section positions, exact swaps, and a compact view.
 
@@ -699,6 +706,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-08** — Chromium on isolated image `b373551f5387` showed the active Final and hid a deactivated Midterm with a recorded reveal. The Student Lite HTTP tests cover both the question and price endpoints, and a real SQLite trigger verifies rollback. The exam funding, rich content, Settings, and Class Job Market smoke suites passed. On the same image, Chromium verified dragging, archiving a previously pledged prompt, adding it back, and 12 rows at under 36 pixels each.
 
 - **2026-12-08** — On isolated image `5c590a271c9b`, Chromium displayed 12 compact rows and moved the pledge after a per-row deactivation and a local position edit. The exam funding regression covers exact swaps, held pledges, export positions, reveal receipts, and preserving a public prompt. The rich content, Settings, and Class Job Market smoke suites passed.
 

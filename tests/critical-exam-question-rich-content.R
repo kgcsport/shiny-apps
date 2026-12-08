@@ -235,10 +235,15 @@ shiny::testServer(app$server, {
   session$setInputs(activate_flex_exam_batch_btn=1L)
   stopifnot(!any(flex_question_state()$questions$id %in% as.integer(new_ids[1:2])),
             all(ids %in% flex_question_state()$unlocked$id))
+  session$setInputs(fq_version_filter="")
+  session$setInputs(fq_row_action=list(id=ids[1], action="remove"))
+  stopifnot(!ids[1] %in% flex_question_state()$questions$id,
+            ids[2] %in% flex_question_state()$unlocked$id,
+            !is.na(app$db_query("SELECT unlocked_at FROM flex_question_scope_state WHERE question_id=?;", list(ids[1]))$unlocked_at))
   session$setInputs(fq_show_archive=TRUE)
-  stopifnot(grepl("Restore selected as inactive", output$flex_question_actions$html, fixed=TRUE))
-  session$setInputs(fq_selected=new_ids[1:2], fq_manage_action="restore")
-  stopifnot(identical(app$db_query("SELECT active FROM flex_questions WHERE question_text LIKE 'Replacement %' AND archived_at IS NULL ORDER BY id;")$active, c(0L,0L,1L)))
+  stopifnot(grepl("Add selected back to queue", output$flex_question_actions$html, fixed=TRUE))
+  session$setInputs(fq_selected=new_ids[1:2], fq_manage_action="add_back")
+  stopifnot(identical(app$db_query("SELECT active FROM flex_questions WHERE question_text LIKE 'Replacement %' AND archived_at IS NULL ORDER BY id;")$active, c(1L,1L,1L)))
 })
 
 cat("critical exam question rich content and management: PASS\n")

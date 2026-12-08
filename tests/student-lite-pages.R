@@ -282,6 +282,19 @@ stopifnot(length(shown) == 1L, identical(shown[[1]]$text, "Secret F one"), ident
           identical(shown[[1]]$chance, "3 of 4 drawn (75% chance)"), identical(shown[[1]]$exhibit$type, "table"),
           identical(unlist(shown[[1]]$exhibit$columns), c("P", "Q")), identical(unlist(shown[[1]]$exhibit$rows[[2]]), c("2", "7")),
           !grepl("Secret F two|Secret M one|ANSWERKEY|RUBRICTEXT", seen$body))
+# An inactive exam stays hidden even when it has a completed reveal.
+question_scope <- hub$section_scope_key("ECON 101", "01")
+run("INSERT INTO flex_question_scope_state(question_id,scope_key,unlock_cost,unlocked_at)
+     SELECT id,?,6,CURRENT_TIMESTAMP FROM flex_questions WHERE question_text='Secret M one';", list(question_scope))
+run("UPDATE flex_questions SET active=0 WHERE question_text='Secret M one';")
+current <- get("/api/questions", "ana@test.edu")
+current_prices <- get("/api/prices", "ana@test.edu")
+stopifnot(identical(field(current$json$funds, "label"), "Final"),
+          identical(field(current_prices$json$flex_question$funds, "label"), "Final"),
+          !grepl("Secret M one", current$body, fixed=TRUE))
+run("DELETE FROM flex_question_scope_state WHERE scope_key=? AND question_id IN
+     (SELECT id FROM flex_questions WHERE question_text='Secret M one');", list(question_scope))
+run("UPDATE flex_questions SET active=1 WHERE question_text='Secret M one';")
 # An image exhibit is passed on only as one of the image types the app accepts.
 run("UPDATE flex_questions SET exhibit_json=? WHERE question_text='Secret F one';", list('{"type":"image","data_uri":"javascript:alert(1)","alt":"x"}'))
 stopifnot(is.null(whole(get("/api/questions", "ana@test.edu")$json)$revealed[[1]]$exhibit))
@@ -298,10 +311,10 @@ stopifnot(off$status == 409L, grepl("not offered", off$json$message), all_off$st
           hub$token_balance_in_course("ben@test.edu") == ben_before - 3)
 # A failure part-way leaves nothing behind: the debit and the contribution
 # are one transaction.
-real_exec <- hub$db_exec
-hub$db_exec <- function(sql, params = NULL) if (grepl("INSERT INTO flex_question_contributions", sql, fixed = TRUE)) stop("disk full") else real_exec(sql, params)
+run("CREATE TRIGGER reject_question_contribution BEFORE INSERT ON flex_question_contributions
+     BEGIN SELECT RAISE(ABORT, 'fixture contribution write failure'); END;")
 broken <- post("/api/contribute", list(exam = "final", amount = 1), "ben@test.edu")
-hub$db_exec <- real_exec
+run("DROP TRIGGER reject_question_contribution;")
 stopifnot(broken$status == 500L, hub$token_balance_in_course("ben@test.edu") == ben_before - 3,
           count("SELECT COALESCE(SUM(amount),0) FROM flex_question_contributions;") == 6,
           post("/api/contribute", list(exam = "final", amount = 1), "ben@test.edu")$status == 200L)

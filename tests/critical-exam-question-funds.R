@@ -245,6 +245,9 @@ shiny::testServer(app$server, {
   session$setInputs(toggle_flex_question_active_btn=queue_ids[1])
   queue <- fund(flex_question_state(), queue_key)
   stopifnot(queue$next_question$id == queue_ids[2], near(queue$funded, 0.75), near(queue$target, 2))
+  session$setInputs(fq_move_position=list(id=queue_ids[3], target_id=queue_ids[2]))
+  queue <- fund(flex_question_state(), queue_key)
+  stopifnot(queue$next_question$id == queue_ids[3], near(queue$funded, 0.75))
   session$setInputs(fq_move_position=list(id=queue_ids[3], position=1L))
   queue <- fund(flex_question_state(), queue_key)
   stopifnot(queue$next_question$id == queue_ids[3], near(queue$funded, 0.75), near(queue$target, 2))
@@ -254,6 +257,18 @@ shiny::testServer(app$server, {
   session$setInputs(fq_selected=queue_ids[3:4], fq_manage_action="swap")
   queue <- fund(flex_question_state(), queue_key)
   stopifnot(queue$next_question$id == queue_ids[3], near(queue$funded, 0.75))
+  session$setInputs(fq_row_action=list(id=queue_ids[1], action="remove"))
+  queue <- fund(flex_question_state(), queue_key)
+  stopifnot(queue$next_question$id == queue_ids[3], near(queue$funded, 0.75),
+            near(queue$target, 2), !queue_ids[1] %in% queue$questions$id,
+            !queue_ids[1] %in% flex_managed_rows()$id)
+  session$setInputs(fq_show_archive=TRUE)
+  stopifnot(queue_ids[1] %in% flex_managed_rows()$id,
+            grepl("Add selected back to queue", output$flex_question_actions$html, fixed=TRUE))
+  session$setInputs(fq_row_action=list(id=queue_ids[1], action="add_back"))
+  stopifnot(app$db_query("SELECT active FROM flex_questions WHERE id=?;", list(queue_ids[1]))$active == 1L)
+  session$setInputs(fq_show_archive=FALSE)
+  session$setInputs(fq_selected=queue_ids[1], fq_manage_action="remove")
   report <- read.csv(output$dl_flex_purchases, stringsAsFactors=FALSE)
   pending <- report[report$exam == "Queue exam", , drop=FALSE]
   stopifnot(nrow(pending) == 1L, pending$question_num == 1L,
@@ -283,9 +298,38 @@ stopifnot(nrow(receipts) == 2L, all(receipts$question_id == queue_ids[3]),
           all(receipts$source_id == queue_ids[3]), near(sum(receipts$amount), 2))
 shiny::testServer(app$server, {
   as_admin(rv, session)
-  session$setInputs(toggle_flex_question_active_btn=queue_ids[3])
+  session$setInputs(fq_row_action=list(id=queue_ids[3], action="remove"))
+  stopifnot(!is.na(app$db_query("SELECT archived_at FROM flex_questions WHERE id=?;", list(queue_ids[3]))$archived_at))
   queue <- fund(flex_question_state(), queue_key)
-  stopifnot(identical(queue$unlocked$id, queue_ids[3]), queue$next_question$id == queue_ids[2])
+  stopifnot(!nrow(queue$unlocked), queue$next_question$id == queue_ids[2],
+            queue$completed_n == 1L, near(queue$target, 4))
+  archived_receipts <- app$db_query("SELECT SUM(amount) total FROM flex_question_contributions WHERE question_id=?;",
+                                     list(queue_ids[3]))
+  stopifnot(near(archived_receipts$total, 2))
 })
+
+# Previously revealed midterm questions were deactivated before the upgrade.
+# They must stay hidden, even though these records still exist in SQLite.
+app$raw_set_setting(app$setting_level_key("flex_pool_level", "course", "econ 101"), "section")
+midterm_history <- snapshot()
+app$db_exec("UPDATE flex_questions SET active=0 WHERE course='ECON 101' AND exam_item_key='midterm';")
+assert_final_only <- function(state) {
+  keys <- vapply(state$funds, function(fund) fund$exam_key, "")
+  stopifnot("final" %in% keys, !"midterm" %in% keys,
+            !any(state$unlocked$exam_key == "midterm"))
+}
+shiny::testServer(app$server, {
+  as_student(rv, session, "a2@test.edu", "ECON 101", "01")
+  assert_final_only(flex_question_state())
+})
+stopifnot(identical(snapshot(), midterm_history))
+shiny::testServer(app$server, {
+  as_admin(rv, session)
+  session$setInputs(flex_exam_batch_tag="Midterm", activate_flex_exam_batch_btn=1L)
+  stopifnot("midterm" %in% vapply(flex_question_state()$funds, function(fund) fund$exam_key, ""))
+  session$setInputs(fq_remove_exam=TRUE)
+  assert_final_only(flex_question_state())
+})
+stopifnot(identical(snapshot(), midterm_history))
 
 cat("critical exam question funds: PASS\n")
