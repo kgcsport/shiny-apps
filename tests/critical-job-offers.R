@@ -71,8 +71,8 @@ record_offer <- function(post, taker = "", also = character(0), click = 1L) shin
   set_admin(rv)
   session$setInputs(offer_post_id = post, offer_taker_uid = taker, offer_also_uids = also, offer_record_btn = click)
 })
-run_draw <- function() shiny::testServer(app$server, {
-  set_admin(rv); session$setInputs(draw_timing_filter = "all", run_draw_btn = 1L)
+run_single_draw <- function(post) shiny::testServer(app$server, {
+  set_admin(rv); session$setInputs(arc_tabs = "Live Tracker", draw_one_job_btn = post)
 })
 offers <- function() app$db_query("SELECT * FROM job_offers ORDER BY id;")
 audience <- function(offer_id) app$db_query(
@@ -85,13 +85,20 @@ d <- new_date(2, "random_wage")
 record_offer(d$post, students[1])
 stopifnot(nrow(offers()) == 0L, nrow(app$db_query("SELECT id FROM job_assignments;")) == 0L)
 
-run_draw()
+app$db_exec("INSERT INTO job_posts(round_id,job_name,category_id,slots,wage_override,voluntary,in_draw,selection_time,active)
+             VALUES(?,'Closing notes',?,1,3,0,1,'end',1);", list(d$rid, role_cat))
+closing <- app$db_query("SELECT last_insert_rowid() id;")$id[1]
+run_single_draw(d$post)
 wage <- app$db_query("SELECT wage FROM class_wage_snapshots WHERE round_id=? AND job_post_id=?;", list(d$rid, d$post))$wage[1]
+closing_wage <- app$db_query("SELECT wage FROM class_wage_snapshots WHERE round_id=? AND job_post_id=?;", list(d$rid, closing))$wage[1]
 stopifnot(wage <= 4, nrow(app$db_query("SELECT id FROM job_assignments WHERE round_id=?;", list(d$rid))) == 0L)
 shiny::testServer(app$server, {
   set_admin(rv)
   panel <- output$job_offer_panel$html
-  stopifnot(grepl("Offer A Job To The Class", panel, fixed = TRUE), grepl("0 of 2 filled", panel, fixed = TRUE))
+  recap_label <- sprintf("Recap · %s points · 0 of 2 filled", app$fmt_token_amount(wage))
+  closing_label <- sprintf("Closing notes · %s points · 0 of 1 filled", app$fmt_token_amount(closing_wage))
+  stopifnot(grepl("Offer A Job To The Class", panel, fixed = TRUE),
+            grepl(recap_label, panel, fixed = TRUE), grepl(closing_label, panel, fixed = TRUE))
 })
 
 # 2. One student steps in and another also volunteers. s3 is absent.

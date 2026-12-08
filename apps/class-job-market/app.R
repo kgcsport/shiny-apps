@@ -11328,7 +11328,8 @@ server <- function(input, output, session) {
         fluidRow(
           column(4, selectInput("offer_post_id", "Job offered:", width = "100%",
             choices = stats::setNames(jobs$id, sprintf("%s · %s points · %d of %d filled", jobs$job_name,
-                                                      fmt_token_amount(jobs$wage), as.integer(jobs$filled), as.integer(jobs$slots))))),
+                                                      vapply(jobs$wage, fmt_token_amount, character(1)),
+                                                      as.integer(jobs$filled), as.integer(jobs$slots))))),
           column(3, selectInput("offer_taker_uid", "Who took it:", width = "100%",
             choices = c("Nobody stepped in" = "", stats::setNames(students$user_id, students$display_name)))),
           column(3, selectizeInput("offer_also_uids", "Also volunteered:", width = "100%", multiple = TRUE,

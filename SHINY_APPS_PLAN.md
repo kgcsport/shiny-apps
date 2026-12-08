@@ -672,6 +672,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Work Log
 
+- **2026-12-07 (Codex)** — The production Shiny log identified a separate post-draw error in the job-offer picker. Format each drawn wage individually and exercise the picker with two wage snapshots after a single-job draw.
+
 - **2026-12-07 (Codex)** — Reproduced a single-job draw that saved successfully before the Live Tracker crashed on a legacy date. Added a safe date display and a regression through the actual button. On staging image `80b3535f71a7`, the browser displayed the new assignment and the existing job after the draw. The production error log is still needed to identify the reported incident.
 
 - **2026-12-07** — Added embedded previous, next, and reveal controls and verified instructor permissions, vote visibility, and navigation with `tests/smoke-review-quiz-payout.R`.
@@ -1313,7 +1315,7 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Next actions
 
-Match the production single-job draw error to the Shiny worker log before promoting the tracker date repair.
+Stage the job-offer picker repair on a random-wage date with multiple jobs before promoting it.
 
 Stage the final policy brief upload with the companion assignment Worker change. Verify a team upload, an instructor download, and the Google Drive folder before promoting.
 
