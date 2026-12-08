@@ -179,7 +179,14 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - Put append and replacement next to the file picker. Replacement archives unused questions in the scopes represented by the file. Give each upload a version and let instructors filter the management table before selecting rows. Identify older rows by their recorded added time and existing bank ID where available.
 - Verify both upload actions, confirmation, distinct versions for repeated filenames, filtered selection, archive recovery, scope and funding protection, and rollback after a failed write.
 
+## Active game Off control (2026-12-08)
+
+- Preserve the game picker, authorized instructor controls, scope of active games, and saved game rounds. Turning a game off clears the class or section's Active Now card.
+- Give Games & Demos an Off button that clears the active game regardless of the picker value. Check the Games & Demos and Settings actions, student view, other sections, and a rejected database write.
+
 ## Decision Log
+
+- **2026-12-08** — Give Games & Demos a dedicated Turn off active game button. It clears only the active slot in the selected scope and reports a rejected write as an error.
 
 - **2026-12-08** — Candidate Question Fund replacements must archive at least one unused question before inserting the upload. A zero match reports the targeted exam and section and saves no rows. Uploaded rows share a version label, and the instructor's version filter applies to bulk selection and archive recovery.
 
@@ -685,6 +692,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-08** — On local staging image `42dfb87cb4ca`, an instructor switched Review Quiz on and off twice while a separate student browser session watched the Active Now card appear and disappear. The activation regression covers both instructor controls, section isolation, and an injected write failure. The game navigation and Class Job Market smoke tests passed.
 
 - **2026-12-08** — Moved the Candidate Question Fund upload actions above pricing, added the version column and filter, and tested append, scoped replacement, zero-match protection, rollback, bulk selection, and restoration with SQLite fixtures. Local staging image `5d070baa9992` archived the old upload through the instructor button, and the student view showed one candidate after activation. The follow-up image `172910ea6b2a` serves archive actions from the same state as the question table. The regression verifies restoration; the browser archive walkthrough remains unverified. Production was not updated.
 
@@ -1339,7 +1348,7 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 Stage the job-offer picker repair on a random-wage date with multiple jobs before promoting it.
 
-Stage the Review Quiz Active Now links and verify both the student quiz link and the instructor slide link.
+Include the verified Active Now links and Off control in the next release, then verify the selected class scope after promotion.
 
 Stage the final policy brief upload with the companion assignment Worker change. Verify a team upload, an instructor download, and the Google Drive folder before promoting.
 

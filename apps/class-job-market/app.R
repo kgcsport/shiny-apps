@@ -8540,14 +8540,13 @@ server <- function(input, output, session) {
           div(class="slot-header", "Instructor · Active game"),
           tags$p(style="color:#666;font-size:.85rem;margin:.2rem 0 .55rem;",
                  "This changes the active game only for the selected class / section."),
-          fluidRow(
-            column(8, selectInput("games_active_game_sel", NULL,
-                                  choices=game_activation_choices(), selected=active,
-                                  width="100%")),
-            column(4, actionButton("games_set_active_btn",
-                                   if (nzchar(active)) "Apply / turn off" else "Apply",
-                                   class="btn btn-sm btn-warning",
-                                   style="margin-top:.15rem;"))
+          selectInput("games_active_game_sel", "Active game",
+                      choices=game_activation_choices(), selected=active, selectize=FALSE, width="100%"),
+          div(style="display:flex;gap:.45rem;align-items:center;",
+            actionButton("games_set_active_btn", "Apply", class="btn btn-sm btn-warning"),
+            if (nzchar(active))
+              actionButton("games_clear_active_game_btn", "Turn off active game",
+                           class="btn btn-sm btn-outline-danger")
           )
         ),
 
@@ -17262,7 +17261,10 @@ server <- function(input, output, session) {
       showNotification("Choose a valid game.", type="error")
       return(invisible(FALSE))
     }
-    set_active_game_for_scope(game)
+    if (set_active_game_for_scope(game) < 1L) {
+      showNotification("Could not update the active game.", type="error")
+      return(invisible(FALSE))
+    }
     if (identical(game, "bonus_pot"))
       db_exec("UPDATE olig_settings SET current_game='bonus', updated_at=CURRENT_TIMESTAMP WHERE id=1;")
     rv$game_ver <- rv$game_ver + 1L
@@ -17275,6 +17277,9 @@ server <- function(input, output, session) {
   })
   observeEvent(input$set_active_btn, {
     apply_active_game_selection(input$admin_game_sel %||% "")
+  })
+  observeEvent(input$games_clear_active_game_btn, {
+    apply_active_game_selection("")
   })
   observeEvent(input$games_set_active_btn, {
     apply_active_game_selection(input$games_active_game_sel %||% "")

@@ -34,6 +34,7 @@ on.exit({
 app <- new.env(parent=globalenv());source(app_path,local=app)
 app$db_exec("INSERT OR REPLACE INTO users(user_id,display_name,pw_hash,is_admin,course,section,active,is_demo) VALUES('admin@test.edu','Instructor','',1,'ECON 342','01',1,0);")
 app$db_exec("INSERT OR REPLACE INTO users(user_id,display_name,pw_hash,is_admin,course,section,active,is_demo) VALUES('student@test.edu','Student','',0,'ECON 342','01',1,0);")
+app$db_exec("INSERT INTO scope_arcade_state(scope_key, active_game) VALUES('econ 342::02', 'review-quiz');")
 
 shiny::testServer(app$server,{
   rv$authed<-TRUE;rv$user_id<-"admin@test.edu";rv$name<-"Instructor"
@@ -63,7 +64,18 @@ shiny::testServer(app$server,{
   stopifnot(grepl('href="/review-quiz/"', quiz_html, fixed=TRUE),
             grepl('href="/review-quiz/?view=slide"', quiz_html, fixed=TRUE))
 
-  session$setInputs(games_active_game_sel="",games_set_active_btn=3)
+  stopifnot(grepl('id="games_clear_active_game_btn"', as.character(output$games_tab$html), fixed=TRUE))
+  app$db_exec("CREATE TRIGGER reject_turn_off BEFORE UPDATE ON scope_arcade_state
+    WHEN NEW.scope_key='econ 342::01' AND NEW.active_game IS NULL
+    BEGIN SELECT RAISE(ABORT,'fixture cannot turn off game'); END;")
+  game_version <- rv$game_ver
+  session$setInputs(games_clear_active_game_btn=1)
+  stopifnot(identical(rv$game_ver, game_version),
+            app$db_query("SELECT active_game FROM scope_arcade_state WHERE scope_key='econ 342::01';")$active_game == "review-quiz")
+  app$db_exec("DROP TRIGGER reject_turn_off;")
+
+  # Leave Review Quiz selected in the picker when clicking the dedicated Off button.
+  session$setInputs(games_clear_active_game_btn=2)
   session$flushReact();session$elapse(3100);session$flushReact()
   cleared <- app$db_query("SELECT active_game FROM scope_arcade_state WHERE scope_key='econ 342::01';")
   if(nrow(cleared)!=1L||!is.na(cleared$active_game[1]))
@@ -71,6 +83,13 @@ shiny::testServer(app$server,{
   cleared_html <- paste(as.character(output$games_tab),collapse="")
   if(grepl("Active Now",cleared_html,fixed=TRUE)||grepl("active_slot_inner",cleared_html,fixed=TRUE))
     stop("Active game window remained after turn-off.")
+
+  session$setInputs(games_set_active_btn=3)
+  session$setInputs(arc_tabs="Settings", config_action="game_controls")
+  stopifnot(grepl('id="clear_active_game_btn"', as.character(output$config_panel$html), fixed=TRUE))
+  session$setInputs(clear_active_game_btn=1)
+  stopifnot(is.na(app$db_query("SELECT active_game FROM scope_arcade_state WHERE scope_key='econ 342::01';")$active_game),
+            app$db_query("SELECT active_game FROM scope_arcade_state WHERE scope_key='econ 342::02';")$active_game == "review-quiz")
 })
 
 app$db_exec("UPDATE scope_arcade_state SET active_game='review-quiz' WHERE scope_key='econ 342::01';")
@@ -85,6 +104,14 @@ shiny::testServer(app$server, {
   quiz_html <- paste(as.character(output$active_slot_inner), collapse="")
   stopifnot(grepl('href="/review-quiz/"', quiz_html, fixed=TRUE),
             !grepl("view=slide", quiz_html, fixed=TRUE))
+
+  app$db_exec("UPDATE scope_arcade_state SET active_game=NULL, updated_at='2026-12-08 19:00:00' WHERE scope_key='econ 342::01';")
+  # The app-level polling loop lives outside testServer's mock clock.
+  tick <- if (isTRUE(.sandbox)) app$sandbox_db_tick else app$shared_db_tick
+  tick(shiny::isolate(tick()) + 1L)
+  session$elapse(3100)
+  session$flushReact()
+  stopifnot(!grepl("Active Now", as.character(output$games_tab$html), fixed=TRUE))
 })
 
 cat("critical Games-page activation: PASS\n")
