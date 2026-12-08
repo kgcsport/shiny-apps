@@ -109,7 +109,7 @@ shiny::testServer(app$server, {
   session$setInputs(
     upload_flex_questions = list(name = "rich-fixture.zip", datapath = zip_path),
     upload_fq_exam = "final", upload_fq_section = "",
-    fq_activate_upload = FALSE, fq_replace_all = FALSE,
+    fq_activate_upload = FALSE,
     upload_flex_questions_btn = 1L
   )
   session$flushReact()
@@ -167,27 +167,66 @@ app$db_exec("INSERT INTO flex_questions(question_text,course,exam_tag,exam_item_
  ('Section only','ECON 101','Final','final','02',4,1),
  ('Another exam','ECON 101','Midterm','midterm',NULL,5,1),
  ('Another course','ECON 202','Final','final',NULL,6,1);")
+app$db_exec("UPDATE flex_questions SET bank_id='old-bank-v1' WHERE question_text='Another exam';")
 replacement <- file.path(scratch, "replacement.csv")
 write.csv(data.frame(question_text=c("Replacement A", "Replacement B", "Replacement C")), replacement, row.names=FALSE)
 shiny::testServer(app$server, {
   as_user(rv, session, TRUE)
+  session$setInputs(config_action="flex_questions")
+  panel_html <- as.character(output$config_panel$html)
+  stopifnot(grepl("Append questions", panel_html, fixed=TRUE),
+            grepl("Replace all questions", panel_html, fixed=TRUE),
+            grepl("confirm(", panel_html, fixed=TRUE),
+            regexpr("Replace all questions", panel_html, fixed=TRUE) <
+              regexpr("Price Schedule", panel_html, fixed=TRUE))
+  # Only protected rows match "Final / Every section" at this point once the
+  # unused fixture row is moved out of that scope. Replace must never append.
+  app$db_exec("UPDATE flex_questions SET section='02' WHERE question_text='Old inactive';")
+  protected_only <- app$db_query("SELECT * FROM flex_questions ORDER BY id;")
   session$setInputs(upload_flex_questions=list(name="replacement.csv", datapath=replacement),
-    upload_fq_exam="final", fq_replace_all=TRUE, fq_activate_upload=FALSE)
+    upload_fq_exam="final", fq_activate_upload=FALSE, replace_flex_questions_btn=1L)
+  stopifnot(identical(app$db_query("SELECT * FROM flex_questions ORDER BY id;"), protected_only))
+  app$db_exec("UPDATE flex_questions SET section=NULL WHERE question_text='Old inactive';")
+  old_file <- file.path(scratch, "old.csv")
+  write.csv(data.frame(question_text="First upload with this filename"), old_file, row.names=FALSE)
+  session$setInputs(upload_flex_questions=list(name="replacement.csv", datapath=old_file),
+    upload_fq_exam="final", fq_activate_upload=FALSE, upload_flex_questions_btn=1L)
+  before_replace <- app$db_query("SELECT * FROM flex_questions ORDER BY id;")
+  old_version <- before_replace$upload_version[before_replace$question_text == "First upload with this filename"]
+  versions_html <- as.character(output$config_panel$html)
+  stopifnot(length(old_version) == 1L, grepl("replacement.csv", old_version, fixed=TRUE),
+            all(is.na(before_replace$archived_at)),
+            grepl("Bank old-bank-v1", versions_html, fixed=TRUE),
+            grepl("Added ", versions_html, fixed=TRUE))
+
+  session$setInputs(upload_flex_questions=list(name="replacement.csv", datapath=replacement))
   app$db_exec("CREATE TRIGGER reject_replacement BEFORE INSERT ON flex_questions
     WHEN NEW.question_text='Replacement B' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;")
-  session$setInputs(upload_flex_questions_btn=1L)
-  stopifnot(!nrow(app$db_query("SELECT id FROM flex_questions WHERE archived_at IS NOT NULL OR question_text LIKE 'Replacement %';")))
+  session$setInputs(replace_flex_questions_btn=2L)
+  stopifnot(identical(app$db_query("SELECT * FROM flex_questions ORDER BY id;"), before_replace))
   app$db_exec("DROP TRIGGER reject_replacement;")
-  session$setInputs(upload_flex_questions_btn=2L)
-  stopifnot(identical(app$db_query("SELECT question_text FROM flex_questions WHERE archived_at IS NOT NULL;")$question_text, "Old inactive"))
-  new_ids <- as.character(app$db_query("SELECT id FROM flex_questions WHERE question_text LIKE 'Replacement %' ORDER BY order_index;")$id)
-  stopifnot(length(new_ids) == 3L)
+  session$setInputs(replace_flex_questions_btn=3L)
+  archived <- app$db_query("SELECT question_text,upload_version FROM flex_questions WHERE archived_at IS NOT NULL ORDER BY id;")
+  stopifnot(identical(archived$question_text, c("Old inactive", "First upload with this filename")),
+            identical(archived$upload_version[2], old_version))
+  added <- app$db_query("SELECT id, upload_version FROM flex_questions WHERE question_text LIKE 'Replacement %' ORDER BY order_index;")
+  new_ids <- as.character(added$id)
+  new_version <- unique(added$upload_version)
+  stopifnot(length(new_ids) == 3L, length(new_version) == 1L, !identical(new_version, old_version),
+            grepl("replacement.csv", new_version, fixed=TRUE))
+  session$setInputs(fq_version_filter=new_version)
   table_html <- paste(as.character(output$flex_questions_table), collapse=" ")
   stopifnot(grepl(sprintf('aria-label="Select question %s"', new_ids[1]), table_html, fixed=TRUE),
             grepl(sprintf('aria-label="Skip question %s"', new_ids[1]), table_html, fixed=TRUE),
-            grepl(sprintf('name="fq_pick_%s"', new_ids[1]), table_html, fixed=TRUE))
+            grepl(sprintf('name="fq_pick_%s"', new_ids[1]), table_html, fixed=TRUE),
+            grepl(new_version, table_html, fixed=TRUE),
+            !grepl("Another exam", table_html, fixed=TRUE),
+            !grepl("Use the table", table_html, fixed=TRUE))
   session$setInputs(flex_exam_batch_tag="Final", fq_selected=new_ids[c(3,1)], fq_manage_action="reorder")
   stopifnot(identical(as.character(app$db_query("SELECT id FROM flex_questions WHERE question_text LIKE 'Replacement %' ORDER BY order_index;")$id), new_ids[c(3,1,2)]))
+  outside_id <- before_replace$id[before_replace$question_text == "Another exam"]
+  session$setInputs(fq_selected=c(new_ids[1], outside_id), fq_manage_action="deactivate")
+  stopifnot(app$db_query("SELECT active FROM flex_questions WHERE id=?;", list(outside_id))$active == 1L)
   session$setInputs(fq_selected=new_ids, fq_manage_action="activate")
   session$setInputs(fq_selected=new_ids[1:2], fq_manage_action="deactivate")
   stopifnot(identical(app$db_query("SELECT active FROM flex_questions WHERE question_text LIKE 'Replacement %' ORDER BY id;")$active, c(0L,0L,1L)))
@@ -195,7 +234,9 @@ shiny::testServer(app$server, {
   session$setInputs(activate_flex_exam_batch_btn=1L)
   stopifnot(!any(flex_question_state()$questions$id %in% as.integer(new_ids[1:2])),
             all(ids %in% flex_question_state()$unlocked$id))
-  session$setInputs(fq_show_archive=TRUE, fq_selected=new_ids[1:2], fq_manage_action="restore")
+  session$setInputs(fq_show_archive=TRUE)
+  stopifnot(grepl("Restore selected as inactive", output$flex_question_actions$html, fixed=TRUE))
+  session$setInputs(fq_selected=new_ids[1:2], fq_manage_action="restore")
   stopifnot(identical(app$db_query("SELECT active FROM flex_questions WHERE question_text LIKE 'Replacement %' AND archived_at IS NULL ORDER BY id;")$active, c(0L,0L,1L)))
 })
 

@@ -950,6 +950,7 @@ ensure_column("flex_questions", "rubric_json TEXT")
 ensure_column("flex_questions", "bank_id TEXT")
 ensure_column("flex_questions", "bank_question_id TEXT")
 ensure_column("flex_questions", "tier TEXT")
+ensure_column("flex_questions", "upload_version TEXT")
 db_exec("CREATE TABLE IF NOT EXISTS flex_question_contributions(
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   question_id    INTEGER NOT NULL,
@@ -4775,7 +4776,7 @@ fund_question_rows <- function(scope, active_only = TRUE, archived = FALSE) {
   questions <- tryCatch(db_query(
     "SELECT fq.id, fq.question_text, fq.order_index, COALESCE(fq.active,1) AS active, fq.exam_tag, fq.course,
             fq.topic,fq.draw_group,fq.draw_count,fq.pool_size,
-            fq.exhibit_json,fq.model_answer,fq.rubric_json,fq.bank_id,fq.bank_question_id,fq.tier,
+            fq.exhibit_json,fq.model_answer,fq.rubric_json,fq.bank_id,fq.bank_question_id,fq.tier,fq.upload_version,fq.created_at,
             TRIM(COALESCE(fq.exam_item_key,'')) AS exam_item_key, TRIM(COALESCE(fq.section,'')) AS section
      FROM flex_questions fq
      WHERE (fq.archived_at IS NOT NULL)=?
@@ -12643,7 +12644,7 @@ server <- function(input, output, session) {
     AND NOT EXISTS (SELECT 1 FROM flex_question_contributions c WHERE c.question_id=flex_questions.id)
     AND NOT EXISTS (SELECT 1 FROM flex_purchases p WHERE p.question_id=flex_questions.id)"
 
-  flex_managed_rows <- reactive({
+  flex_exam_filtered_rows <- reactive({
     req(rv$is_admin, !rv$impersonating)
     rv$flex_ver; rv$jobs_ver
     fqs <- flex_question_rows(active_only = FALSE, archived = isTRUE(input$fq_show_archive))
@@ -12652,7 +12653,30 @@ server <- function(input, output, session) {
       tag <- tolower(trimws(ifelse(is.na(fqs$exam_tag), "", as.character(fqs$exam_tag))))
       fqs <- fqs[if (identical(chosen, "__none__")) !nzchar(tag) else tag == tolower(chosen), , drop = FALSE]
     }
+    if (nrow(fqs)) {
+      bank <- ifelse(is.na(fqs$bank_id) | !nzchar(trimws(fqs$bank_id)), "", paste("Bank", fqs$bank_id))
+      added <- ifelse(is.na(fqs$created_at), "", paste("Added", fqs$created_at, "UTC"))
+      legacy <- ifelse(nzchar(bank) & nzchar(added), paste(bank, added, sep=" · "), paste0(bank, added))
+      fqs$version <- ifelse(!is.na(fqs$upload_version), fqs$upload_version,
+                            ifelse(nzchar(legacy), legacy, "Older or manual questions"))
+    }
     fqs
+  })
+
+  observe({
+    versions <- unique(flex_exam_filtered_rows()$version)
+    chosen <- isolate(input$fq_version_filter) %||% ""
+    updateSelectInput(session, "fq_version_filter",
+                      choices = c("All versions" = "", stats::setNames(versions, versions)),
+                      selected = if (chosen %in% versions) chosen else "")
+  })
+
+  flex_managed_rows <- reactive({
+    rows <- flex_exam_filtered_rows()
+    chosen <- input$fq_version_filter %||% ""
+    if (nzchar(chosen) && chosen %in% rows$version)
+      rows <- rows[rows$version == chosen, , drop=FALSE]
+    rows
   })
 
   observeEvent(input$fq_manage_action, {
@@ -12700,6 +12724,26 @@ server <- function(input, output, session) {
       type=if (changed < length(ids)) "warning" else "message")
   }, ignoreInit=TRUE)
 
+  output$flex_question_actions <- renderUI({
+    req(rv$is_admin, !rv$impersonating)
+    if (isTRUE(input$fq_show_archive)) {
+          tags$button(type="button", class="btn btn-sm btn-outline-primary", "Restore selected as inactive",
+            onclick="Shiny.setInputValue('fq_manage_action','restore',{priority:'event'});")
+    } else {
+      tagList(
+          tags$button(type="button", class="btn btn-sm btn-outline-primary", "Activate selected",
+            onclick="Shiny.setInputValue('fq_manage_action','activate',{priority:'event'});"),
+          tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Deactivate selected",
+            onclick="Shiny.setInputValue('fq_manage_action','deactivate',{priority:'event'});"),
+          tags$button(type="button", class="btn btn-sm btn-outline-danger", "Remove selected",
+            onclick="if(confirm('Remove selected unused questions? You can restore them from Show removed questions.')) Shiny.setInputValue('fq_manage_action','remove',{priority:'event'});"),
+          tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Move selected to front",
+            onclick="Shiny.setInputValue('fq_manage_action','reorder',{priority:'event'});"),
+          tags$p(style="font-size:.82rem;", "To reorder, select questions from one exam and section in the desired order, then move them to the front of the unused questions.")
+      )
+    }
+  })
+
   output$flex_questions_table <- renderUI({
     fqs <- flex_managed_rows()
     selected <- as.character(isolate(input$fq_selected))
@@ -12707,12 +12751,12 @@ server <- function(input, output, session) {
     chosen <- trimws(as.character(input$flex_exam_batch_tag %||% ""))
     tagList(
       if (nzchar(chosen)) tags$p(style = "color:#666;font-size:.82rem;margin:0 0 .3rem;",
-        sprintf("Showing %d question%s for %s. Choose \"All exams\" above to see every question.", nrow(fqs),
+        sprintf("Showing %d question%s for %s.", nrow(fqs),
                 if (nrow(fqs) == 1L) "" else "s", if (identical(chosen, "__none__")) "no exam" else chosen)),
       if (nrow(fqs)) {
         tags$table(class = "table table-sm",
           tags$thead(tags$tr(
-            tags$th("Selection"),tags$th("ID"),tags$th("Question"),tags$th("Topic"),tags$th("Draw chance"),
+            tags$th("Selection"),tags$th("ID"),tags$th("Question"),tags$th("Version"),tags$th("Topic"),tags$th("Draw chance"),
             tags$th("Exam"),tags$th("Funding"),tags$th("Status"),tags$th("Edit / activation")
           )),
           tags$tbody(lapply(seq_len(nrow(fqs)), function(i) {
@@ -12745,6 +12789,7 @@ server <- function(input, output, session) {
                       if (nzchar(as.character(r$bank_question_id %||% "")))
                         tags$small(style="color:#888;",
                                    paste(r$bank_id %||% "", r$bank_question_id, sep=" · "))),
+              tags$td(style = "font-size:.82rem;overflow-wrap:anywhere;", r$version),
               tags$td(style = "font-size:.82rem;color:#555;",r$topic %||% "—"),
               tags$td(style = "font-size:.82rem;white-space:nowrap;",
                       if (is.finite(as.numeric(r$draw_count)) &&
@@ -12926,7 +12971,7 @@ server <- function(input, output, session) {
     showNotification("Question updated.", type="message")
   }, ignoreNULL=TRUE)
 
-  observeEvent(input$upload_flex_questions_btn, {
+  upload_flex_questions <- function(replace) {
     req(rv$is_admin, !rv$impersonating)
     f <- input$upload_flex_questions
     if (is.null(f)) { showNotification("Choose a file first.", type = "error"); return() }
@@ -13005,7 +13050,7 @@ server <- function(input, output, session) {
       NULL
     })
     if (is.null(parsed)) return()
-    keep <- nzchar(trimws(as.character(parsed$texts)))
+    keep <- !is.na(parsed$texts) & nzchar(trimws(as.character(parsed$texts)))
     texts <- as.character(parsed$texts[keep])
     etags <- parsed$tags[keep]
     topics <- parsed$topics[keep]
@@ -13054,7 +13099,6 @@ server <- function(input, output, session) {
         type = "error", duration = NULL)
       return()
     }
-    replace <- isTRUE(input$fq_replace_all)
     course <- scoped_course()
     if (replace) req(nzchar(course))
     # Existing automated CSV/text clients had no activation control and retain
@@ -13067,18 +13111,30 @@ server <- function(input, output, session) {
       scope_sql <- "LOWER(TRIM(course))=LOWER(TRIM(?)) AND COALESCE(exam_item_key,'')=?
         AND (?<>'' OR TRIM(COALESCE(exam_tag,''))='')
         AND LOWER(TRIM(COALESCE(section,'')))=LOWER(TRIM(?)) AND archived_at IS NULL"
+      untouched_scopes <- character(0)
       if (replace) {
-        scopes <- unique(data.frame(exam=exam_keys, section=sections))
+        exam_labels <- ifelse(nzchar(exam_keys), catalog$assignment[match(exam_keys, catalog$item_key)], "No exam")
+        scopes <- unique(data.frame(exam=exam_keys, label=exam_labels, section=sections))
+        scope_labels <- paste(scopes$label,
+          ifelse(nzchar(scopes$section), paste("Section", scopes$section), "Every section"), sep=" / ")
         for (j in seq_len(nrow(scopes))) {
           key <- scopes$exam[j]
-          removed <- removed + DBI::dbExecute(con,
+          archived <- DBI::dbExecute(con,
             paste("UPDATE flex_questions SET archived_at=CURRENT_TIMESTAMP WHERE", scope_sql, "AND", flex_unused_sql),
             params=list(course, key, key, scopes$section[j]))
+          removed <- removed + archived
+          if (archived == 0L) untouched_scopes <- c(untouched_scopes, scope_labels[j])
         }
+        if (removed == 0L)
+          stop(sprintf("No unused questions to replace in %s (%s). Check the exam and section, or choose Append questions to add a version.",
+                       course, paste(untouched_scopes, collapse="; ")), call.=FALSE)
       }
       base_idx <- DBI::dbGetQuery(con,
         "SELECT COALESCE(MAX(order_index),0) n FROM flex_questions WHERE trim(COALESCE(course,''))='' OR LOWER(course)=LOWER(?);",
         params=list(course))$n[1]
+      next_id <- DBI::dbGetQuery(con,
+        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='flex_questions'),0)+1 AS id;")$id[1]
+      upload_version <- sprintf("Upload %d · %s", next_id, f$name)
       added <- 0L
       for (i in seq_along(texts)) {
         if (replace) {
@@ -13093,17 +13149,17 @@ server <- function(input, output, session) {
           "INSERT INTO flex_questions(
            question_text,order_index,active,exam_tag,exam_item_key,section,course,topic,
            draw_group,draw_count,pool_size,exhibit_json,model_answer,rubric_json,
-           bank_id,bank_question_id,tier)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
+           bank_id,bank_question_id,tier,upload_version)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);",
           params=list(texts[i], base_idx + i, as.integer(activate_upload), tag,
              if (nzchar(exam_keys[i])) exam_keys[i] else NA_character_,
              if (nzchar(sections[i])) sections[i] else NA_character_, course,
              if (!is.na(topics[i]) && nzchar(trimws(topics[i]))) trimws(topics[i]) else NA_character_,
              if (!is.na(groups[i]) && nzchar(trimws(groups[i]))) trimws(groups[i]) else NA_character_,
              draw_counts[i], pool_sizes[i], exhibits[i], model_answers[i], rubrics[i],
-             bank_ids[i], bank_question_ids[i], tiers[i]))
+             bank_ids[i], bank_question_ids[i], tiers[i], upload_version))
       }
-      list(added=added, removed=removed)
+      list(added=added, removed=removed, untouched_scopes=untouched_scopes)
     }), error=function(e) {
       showNotification(paste("Upload failed:", conditionMessage(e)), type="error", duration=NULL)
       NULL
@@ -13113,10 +13169,15 @@ server <- function(input, output, session) {
     detail <- if (nzchar(bundle_title)) paste0(" from “", bundle_title, "”") else ""
     state <- if (activate_upload) "active" else "inactive for review"
     showNotification(paste0(sprintf("Uploaded %d exam questions%s (%s).", result$added, detail, state),
-                      if (replace) sprintf(" Removed %d unused questions. Skipped %d duplicate prompts.",
-                                           result$removed, length(texts) - result$added) else ""),
+                      if (replace) sprintf(" Archived %d unused questions. Skipped %d duplicate prompts.",
+                                           result$removed, length(texts) - result$added) else "",
+                      if (length(result$untouched_scopes))
+                        paste0(" No unused questions were found in ", paste(result$untouched_scopes, collapse="; "), ".")),
                      type = "message", duration = NULL)
-  })
+  }
+
+  observeEvent(input$upload_flex_questions_btn, upload_flex_questions(replace = FALSE))
+  observeEvent(input$replace_flex_questions_btn, upload_flex_questions(replace = TRUE))
 
   # quick_award_btn removed — use Settings → Token Admin for awards
 
@@ -14217,8 +14278,13 @@ server <- function(input, output, session) {
         tags$summary(style="cursor:pointer;color:#951829;font-weight:700;", "Spending controls"),
         tags$p(style="color:#666;font-size:.82rem;margin:.45rem 0 .25rem;",
                "Choose the spending system to configure. The active class / section scope stays fixed."),
-        selectInput("spending_config_action", NULL, choices=spending_choices,
-                    selected=selected_spending, width="100%"))
+        tags$select(id="spending_config_picker", class="form-control",
+          `aria-label`="Spending system",
+          onchange="Shiny.setInputValue('spending_config_action', this.value, {priority:'event'});",
+          lapply(names(spending_choices), function(label) {
+            value <- spending_choices[[label]]
+            tags$option(value=value, selected=if (identical(value, selected_spending)) NA else NULL, label)
+          })))
       act <- selected_spending
     }
     wrap_spending <- function(content) {
@@ -15241,6 +15307,29 @@ server <- function(input, output, session) {
                        if (nzchar(scope_course)) scope_course else "the selected class",
                        paste(scoped_sections(), collapse=", "))),
 
+        tags$h6(style = "font-weight:700;", "Upload question bank"),
+        tags$p(style = "color:#555;font-size:.85rem;",
+               "Choose a Candidate Question Fund ZIP, CSV, or plain-text file. ZIPs can include exhibits, private answers, and rubrics."),
+        fileInput("upload_flex_questions", NULL,
+                  accept = c(".zip", ".txt", ".md", ".csv"),
+                  buttonLabel = "Choose file", placeholder = "No file chosen"),
+        fluidRow(
+          column(6, selectInput("upload_fq_exam", "Default exam", choices = flex_exam_choices(),
+                                selected = isolate(input$upload_fq_exam) %||% "")),
+          column(6, selectInput("upload_fq_section", "Default section", choices = flex_section_choices(),
+                                selected = isolate(input$upload_fq_section) %||% ""))
+        ),
+        checkboxInput("fq_activate_upload", "Activate uploaded questions immediately",
+                      value = isTRUE(isolate(input$fq_activate_upload))),
+        actionButton("upload_flex_questions_btn", "Append questions", class = "btn btn-sm btn-primary"),
+        " ",
+        tags$button(type = "button", class = "btn btn-sm btn-outline-danger",
+          onclick = "if (confirm('Replace the unused questions for the exams and sections in this upload? Questions with funding or reveal history will stay. You can restore archived questions from Show removed questions.')) Shiny.setInputValue('replace_flex_questions_btn', true, {priority:'event'});",
+          "Replace all questions"),
+        tags$p(style = "color:#666;font-size:.82rem;margin-top:.4rem;",
+               "Replacement archives unused questions for each exam and section in the upload. Exam and section values in CSV rows override the defaults. Questions with funding or reveal history stay in place."),
+        tags$hr(),
+
         # Price schedule
         tags$h6(style = "font-weight:700;margin-top:.75rem;", "Price Schedule"),
         textInput("flex_cost_input", NULL, value = cur_schedule, width = "100%",
@@ -15322,24 +15411,19 @@ server <- function(input, output, session) {
         # Question table: its own output, so choosing an exam batch redraws the
         # table alone and leaves the rest of this page as it is.
         tags$h6(style = "font-weight:700;", "Questions"),
+        {
+          versions <- isolate(unique(flex_exam_filtered_rows()$version))
+          chosen <- isolate(input$fq_version_filter) %||% ""
+          selectInput("fq_version_filter", "Question version", selectize=FALSE,
+                      choices=c("All versions" = "", stats::setNames(versions, versions)),
+                      selected=if (chosen %in% versions) chosen else "")
+        },
         checkboxInput("fq_show_archive", "Show removed questions", value=isTRUE(isolate(input$fq_show_archive))),
         tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Select all shown",
                     onclick="flexQuestionSelection(null, true);"),
         tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Clear selection",
                     onclick="flexQuestionSelection(null, false);"),
-        conditionalPanel("!input.fq_show_archive",
-          tags$button(type="button", class="btn btn-sm btn-outline-primary", "Activate selected",
-            onclick="Shiny.setInputValue('fq_manage_action','activate',{priority:'event'});"),
-          tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Deactivate selected",
-            onclick="Shiny.setInputValue('fq_manage_action','deactivate',{priority:'event'});"),
-          tags$button(type="button", class="btn btn-sm btn-outline-danger", "Remove selected",
-            onclick="if(confirm('Remove selected unused questions? You can restore them from Show removed questions.')) Shiny.setInputValue('fq_manage_action','remove',{priority:'event'});"),
-          tags$button(type="button", class="btn btn-sm btn-outline-secondary", "Move selected to front",
-            onclick="Shiny.setInputValue('fq_manage_action','reorder',{priority:'event'});"),
-          tags$p(style="font-size:.82rem;", "To reorder, select questions from one exam and section in the desired order, then move them to the front of the unused questions.")),
-        conditionalPanel("input.fq_show_archive",
-          tags$button(type="button", class="btn btn-sm btn-outline-primary", "Restore selected as inactive",
-            onclick="Shiny.setInputValue('fq_manage_action','restore',{priority:'event'});")),
+        uiOutput("flex_question_actions"),
         uiOutput("flex_questions_table"),
 
         # Manual add
@@ -15360,25 +15444,7 @@ server <- function(input, output, session) {
             actionButton("add_flex_question_btn", "Add question",
                          class = "btn btn-sm btn-primary")
           )
-        ),
-
-        # Upload
-        tags$hr(),
-        tags$h6(style = "font-weight:700;", "Upload exam-question bank"),
-        tags$p(style = "color:#555;font-size:.85rem;",
-               "Upload one Candidate Question Fund ZIP to include prompts, tables/graphs, and private model answers/rubrics. Plain text and CSV remain supported; CSV may include question_text plus optional exam, section, topic, draw_group, draw_count, and pool_size columns."),
-        tags$p(style = "color:#666;font-size:.8rem;",
-               "ZIP graphs are validated and stored with their questions. You can review everything in the Questions table above before activating the batch; answer keys and rubrics are visible only here in instructor settings."),
-        fileInput("upload_flex_questions", NULL,
-                  accept = c(".zip", ".txt", ".md", ".csv"),
-                  buttonLabel = "Browse…", placeholder = "No file chosen"),
-        selectInput("upload_fq_exam", "Exam for uploaded questions (optional):",
-                    choices = flex_exam_choices()),
-        selectInput("upload_fq_section", "Available to:", choices = flex_section_choices()),
-        checkboxInput("fq_activate_upload", "Activate uploaded questions immediately", value = FALSE),
-        checkboxInput("fq_replace_all", "Replace unused questions for the uploaded exam and section", value = FALSE),
-        actionButton("upload_flex_questions_btn", "Upload questions", class = "btn btn-sm btn-primary",
-          onclick="if(document.getElementById('fq_replace_all').checked && !confirm('Replace unused questions in the uploaded exam and section? Removed questions can be restored.')) { event.stopImmediatePropagation(); return false; }")
+        )
       ))
 
     } else if (act == "policy_rubrics") {

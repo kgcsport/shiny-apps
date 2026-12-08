@@ -173,7 +173,15 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **Acceptance:** The instructor can create the seeded Transit/Housing/Highway game, rename proposals, give the stable A/B/C preference groups classroom names, set percentage shares totaling 100%, publish roster-rounded roles, run/reveal pairwise, sequential-agenda, plurality, IRV, approval, negative, and strategic rounds, show the cycle and projector dashboard, and archive recoverably. Students see their custom group name, underlying type, preference, no-stakes notice, method-specific ballot, revision confirmation while open, and no live totals.
 - **Verification:** `tests/critical-voting-lab.R` covers share validation and roster rounding, the instructor setup/publish flow, role/ballot uniqueness, revisions, closed and hidden results, tabulators, cycle/agenda outcomes, ties, scope, strategic comparison, and non-voting table snapshots. Also run Games regressions, parser, Class Job Market smoke, image build, and local role walkthrough before deployment.
 
+## Candidate Question Fund upload change (2026-12-08)
+
+- Keep append, activation, exam and section scope, funding history, and archive recovery.
+- Put append and replacement next to the file picker. Replacement archives unused questions in the scopes represented by the file. Give each upload a version and let instructors filter the management table before selecting rows. Identify older rows by their recorded added time and existing bank ID where available.
+- Verify both upload actions, confirmation, distinct versions for repeated filenames, filtered selection, archive recovery, scope and funding protection, and rollback after a failed write.
+
 ## Decision Log
+
+- **2026-12-08** — Candidate Question Fund replacements must archive at least one unused question before inserting the upload. A zero match reports the targeted exam and section and saves no rows. Uploaded rows share a version label, and the instructor's version filter applies to bulk selection and archive recovery.
 
 - **2026-12-07** — For a numbered ECON 342 problem set linked to a local course offering, use active Classroom Economy enrollments to find missing initial work. Use the assignment deadline from Cloudflare and approved local initial-PDF extensions. Preserve verified work, instructor exceptions, existing grades, and exclusions. A course roster upload to the grading Worker is unnecessary for this gradebook rule.
 
@@ -675,6 +683,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-08** — Moved the Candidate Question Fund upload actions above pricing, added the version column and filter, and tested append, scoped replacement, zero-match protection, rollback, bulk selection, and restoration with SQLite fixtures. Local staging image `5d070baa9992` archived the old upload through the instructor button, and the student view showed one candidate after activation. The follow-up image `172910ea6b2a` serves archive actions from the same state as the question table. The regression verifies restoration; the browser archive walkthrough remains unverified. Production was not updated.
 
 - **2026-12-07** — Verified the actual Sync selected button and the scheduled importer with an enrolled student absent from the Cloudflare export. The regression covers the deadline, an approved extension, later clearing an automatic zero, an existing grade, and course scope. The worker grade sync, gradebook UX, per-course gradebook, and enrollment suites passed.
 
@@ -1329,7 +1339,7 @@ Stage the final policy brief upload with the companion assignment Worker change.
 
 Stage the release image for Cloudflare grade sync. Verify instructor corrections and automatic missing-initial-submission zeros before promotion, then confirm both in the live gradebook using Sync selected.
 
-On the next staging image, verify the Exam questions selection and replacement controls in a browser, then confirm the resulting order in the student fund.
+Verify browser archive restoration on the Candidate Question Fund release image before promoting the upload changes.
 
 0. Stage an image and check in a browser, before promoting: Settings → Grades for two courses; the gradebook sync's result message for ECON 342; a student's balance, Account and Spend pages; the Candidate Question Fund with one exam and with two; upload the rich 12-question ZIP with activation off, inspect its table/graph and private rubric previews, activate the batch, and confirm the student reveal omits answers. Then: problem sets and extension products per course (every course sees one list today, which spring's ECON 102 and Data Science cannot share), and rosters read from enrollments. Before spring rosters are loaded, set the current term to `2027-spring`.
 1. Build and stage an immutable image containing the consolidated policy-project grading workspace and the Live Tracker reveal-status line (reveal a section's start-of-class jobs and confirm the line under Draw Jobs reads "Visible to students (start of class)" while that section's students see the job), then verify the instructor's assignment view is read-only and Settings can select a team, show its members, switch among question/presentation/progress/brief, display each stored submission, and save or release feedback; also recheck Participation, item rename/weight save, reweight approval, the affected student grade, and both policy milestone dates before production promotion.
