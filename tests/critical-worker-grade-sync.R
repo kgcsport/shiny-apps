@@ -142,4 +142,43 @@ stopifnot(n[["synced"]] == 2L, n[["skipped"]] == 1L,
           grade("bo@test.edu", "Problem Set 3 (taxes)", "econ 342") == 0,
           grade("sam1@test.edu", "Problem Set 3 (taxes)", "econ 342") == 50)
 
+missing <- rbind(row("econ342-2026-fall", "PS1", "sam1@test.edu", "Sam Roy", 0),
+                 row("econ342-2026-fall", "PS1", "bo@test.edu", "Bo Diaz", 0),
+                 row("econ342-2026-fall", "PS1", "ann@test.edu", "Ann Lee", 0))
+missing$status <- "missing"
+missing$submittedAt <- NA_character_
+missing$gradeSource <- "missing_initial_submission"
+app$mark_grade_override("ann@test.edu", "PS1", "Excused", course = "ECON 342")
+payload <- missing
+app$assignment_review_gradebook_export <- function() list(rows = payload)
+app$raw_set_setting("assignment_grade_policy", "split_half")
+shiny::testServer(app$server, {
+  rv$authed <- TRUE; rv$user_id <- "prof@test.edu"; rv$name <- "Prof"; rv$is_admin <- TRUE; rv$admin_role <- "super_admin"
+  rv$course <- "ECON 342"; rv$section <- "01"; rv$active_course <- "ECON 342"; rv$active_section <- "01"; rv$active_sections <- "01"
+  rv$impersonating <- FALSE; session$flushReact()
+  session$setInputs(sync_cloudflare_assignment = "ps1", sync_cloudflare_grades_btn = 1)
+  session$setInputs(sync_cloudflare_grades_btn = 2)
+  stopifnot(grade("sam1@test.edu", "PS1", "econ 342") == 0,
+            grade("bo@test.edu", "PS1", "econ 342") == 70,
+            is.na(grade("ann@test.edu", "PS1", "econ 342")))
+  payload <<- missing[1, ]
+  payload$status <<- "draft"
+  payload$score <<- NA_real_
+  payload$gradePct <<- NA_real_
+  payload$scanVerifiedAt <<- "2026-11-02T00:00:00Z"
+  payload$gradeSource <<- "self_grade"
+  session$setInputs(sync_cloudflare_grades_btn = 3)
+  stopifnot(grade("sam1@test.edu", "PS1", "econ 342") == 50)
+})
+
+# The final-score policy clears its own automatic zero once a PDF is verified.
+missing_ps2 <- missing[1, ]; missing_ps2$gradebookKey <- "PS2"
+verified_ps2 <- payload; verified_ps2$gradebookKey <- "PS2"
+n <- app$import_worker_grades(missing_ps2, "ECON 342", excluded_items = "ps2")
+stopifnot(n[["skipped"]] == 1, is.na(grade("sam1@test.edu", "PS2", "econ 342")))
+app$import_worker_grades(missing_ps2, "ECON 342")
+stopifnot(grade("sam1@test.edu", "PS2", "econ 342") == 0)
+app$import_worker_grades(verified_ps2, "ECON 342")
+stopifnot(is.na(grade("sam1@test.edu", "PS2", "econ 342")))
+
 cat("critical worker grade sync: PASS\n")

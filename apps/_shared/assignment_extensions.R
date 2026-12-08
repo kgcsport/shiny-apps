@@ -175,6 +175,52 @@ worker_gradebook_pct <- function(row, policy) {
   if (submitted && is.finite(pct)) pct else NA_real_
 }
 
+write_worker_grade <- function(row, policy, uid, item, course, title, protected_item,
+                               course_where, course_params, query, execute, upsert) {
+  missing_note <- "Cloudflare: Missing initial submission"
+  where <- paste("LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND", course_where)
+  params <- c(list(uid, item), course_params)
+  score <- suppressWarnings(as.numeric(row$score[1] %||% NA_real_))
+  max_points <- suppressWarnings(as.numeric(row$maxPoints[1] %||% 100))
+
+  if (identical(row$gradeSource[1], "missing_initial_submission")) {
+    pct <- suppressWarnings(as.numeric(row$gradePct[1]))
+    if (!identical(row$status[1], "missing") || !isTRUE(pct == 0))
+      return(character(0))
+    inserted <- execute(paste0(
+      "INSERT INTO student_grades(user_id,assignment_name,score,max_score,grade_pct,week_tag,course)
+       SELECT ?,?,0,?,0,?,? WHERE NOT EXISTS (SELECT 1 FROM student_grades WHERE ", where,
+      ") ON CONFLICT DO NOTHING;"),
+      c(list(uid, item, max_points, missing_note, course), params))
+    return(if (inserted) "synced" else "skipped")
+  }
+
+  grade <- worker_gradebook_pct(row, policy)
+  existing <- query(paste0("SELECT week_tag, grade_pct FROM student_grades WHERE ", where, ";"), params)
+  automatic <- existing$week_tag %in% missing_note & existing$grade_pct %in% 0
+  if (protected_item && any(!automatic) && is.finite(grade)) return("skipped")
+  if (any(automatic)) {
+    # Match the note and score again at write time in case another session edited the grade.
+    automatic_where <- paste0(where, " AND week_tag=? AND grade_pct=0;")
+    automatic_params <- c(params, list(missing_note))
+    if (is.finite(grade)) {
+      changed <- execute(paste0(
+        "UPDATE student_grades SET score=?,max_score=?,grade_pct=?,week_tag=?,uploaded_at=CURRENT_TIMESTAMP WHERE ",
+        automatic_where), c(list(score, max_points, grade, title), automatic_params))
+      return(if (changed) "synced" else "skipped")
+    }
+    if (nzchar(row$scanVerifiedAt[1] %||% "")) {
+      # Under final-score policy the verified PDF clears the zero while corrections are pending.
+      cleared <- execute(paste0("DELETE FROM student_grades WHERE ", automatic_where), automatic_params)
+      return(if (cleared) "synced" else "skipped")
+    }
+  }
+  if (!is.finite(grade)) return(character(0))
+  if (upsert(uid, item, score, max_points, grade, title, course) < 0L)
+    stop("Could not save a Cloudflare grade.")
+  "synced"
+}
+
 assignment_review_assignment <- function(assignment_id) {
   assignment_review_get(paste0("/api/admin/review/assignments/",
                                utils::URLencode(as.character(assignment_id), reserved=TRUE)))

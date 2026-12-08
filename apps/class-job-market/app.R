@@ -3034,6 +3034,9 @@ import_worker_grades <- function(rows, course = gradebook_course(), policy = "fi
   count <- c(synced = 0L, skipped = 0L, filtered = 0L, unmatched_key = 0L, unmatched_student = 0L,
              other_course = 0L, by_name = 0L, unlinked = 0L)
   if (!is.data.frame(rows) || !nrow(rows)) return(count)
+  con <- get_con()
+  grade_query <- function(sql, params) DBI::dbGetQuery(con, sql, params = params)
+  grade_execute <- function(sql, params) DBI::dbExecute(con, sql, params = params)
   key <- function(x) tolower(trimws(as.character(x %||% "")))
   catalog <- manual_grade_catalog(course)
   offerings <- tryCatch(db_query("SELECT offering_id, course FROM course_offerings;"), error = function(e) data.frame(offering_id = character(0), course = character(0)))
@@ -3068,14 +3071,12 @@ import_worker_grades <- function(rows, course = gradebook_course(), policy = "fi
     }
     if (!length(hit)) return("unmatched_student")
     uid <- roster$user_id[hit[1]]
-    grade_pct <- worker_gradebook_pct(r, policy)
-    if (!is.finite(grade_pct)) return(named)
-    protected <- db_query("SELECT 1 FROM assignment_grade_sync_override WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND course=? LIMIT 1;", list(uid, item, course))
-    existing <- db_query(paste0("SELECT 1 FROM student_grades WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND ", row_course_sql("student_grades"), "=? LIMIT 1;"), list(uid, item, course))
-    if (nrow(protected) || (any(c(gradebook_key_of(item), row_key) %in% protected_items) && nrow(existing))) return(c(named, "skipped"))
-    upsert_student_grade(uid, item, suppressWarnings(as.numeric(r$score[1] %||% NA_real_)),
-                         suppressWarnings(as.numeric(r$maxPoints[1] %||% 100)), grade_pct, title, course = course)
-    c(named, if (!linked) "unlinked", "synced")
+    protected <- grade_query("SELECT 1 FROM assignment_grade_sync_override WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND course=? LIMIT 1;", list(uid, item, course))
+    if (nrow(protected)) return(c(named, "skipped"))
+    result <- write_worker_grade(r, policy, uid, item, course, title,
+      any(c(gradebook_key_of(item), row_key) %in% protected_items),
+      paste0(row_course_sql("student_grades"), "=?"), list(course), grade_query, grade_execute, upsert_student_grade)
+    c(named, if (!linked && identical(result, "synced")) "unlinked", result)
   }
   outcomes <- table(factor(unlist(lapply(seq_len(nrow(rows)), file_row)), levels = names(count)))
   count[] <- as.integer(outcomes)

@@ -85,11 +85,11 @@ if (nrow(rows)) for (i in seq_len(nrow(rows))) {
     db_query("SELECT 1 FROM assignment_grade_sync_override WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND course IN (?, '') LIMIT 1;", list(uid, item, course %||% ""))
   else db_query("SELECT 1 FROM assignment_grade_sync_override WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) LIMIT 1;", list(uid, item))
   if (nrow(protected)) { skipped <- skipped + 1L; next }
-  grade <- worker_gradebook_pct(r, policy)
-  if (!is.finite(grade)) next
-  existing <- db_query("SELECT 1 FROM student_grades WHERE LOWER(user_id)=LOWER(?) AND LOWER(assignment_name)=LOWER(?) AND COALESCE(course,'') IN (?, '') LIMIT 1;", list(uid, item, course %||% ""))
-  if (any(c(compact(item), row_key) %in% protected_items) && nrow(existing)) { skipped <- skipped + 1L; next }
-  upsert(uid, item, suppressWarnings(as.numeric(r$score[1] %||% NA)), suppressWarnings(as.numeric(r$maxPoints[1] %||% 100)), grade, as.character(r$assignmentTitle[1] %||% item), course %||% "")
+  result <- write_worker_grade(r, policy, uid, item, course %||% "",
+    as.character(r$assignmentTitle[1] %||% item), any(c(compact(item), row_key) %in% protected_items),
+    "COALESCE(course,'') IN (?, '')", list(course %||% ""), db_query, db_exec, upsert)
+  if (identical(result, "skipped")) skipped <- skipped + 1L
+  if (!identical(result, "synced")) next
   total <- total + 1L; if (named) by_name <- by_name + 1L; if (!linked) unlinked <- unlinked + 1L
 }
 cat(sprintf("Imported %d grade row(s) from Worker export (%d unmatched: %d assignment-key, %d student-identity; %d protected overrides; %d matched by name; %d from a Worker course ID that is not an offering here).\n",total,unmatched_key+unmatched_student,unmatched_key,unmatched_student,skipped,by_name,unlinked))

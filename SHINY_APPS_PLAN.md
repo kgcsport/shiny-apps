@@ -175,6 +175,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Decision Log
 
+- **2026-12-07** — Import Cloudflare's missing-initial-submission zero only into a gradebook cell without a saved grade. Keep equivalent manual grades, uploaded grades, and exclusions protected. Record the automatic zero in the existing grade note so that a later verified PDF can replace it under the configured policy. Verify the Sync selected button and scheduled import with a SQLite roster, existing grades, protected items, and a late verified PDF.
+
 - **2026-12-07** — Render a saved class or assignment date as stored when the tracker cannot parse it. This keeps a newly drawn job visible alongside existing assignments and lets the instructor choose a valid date for manual assignment.
 
 - **2026-12-07** — Review Quiz offers an instructor-only slide view using the existing Class Job Market sign-in and the same quiz state as students. It shows the response count during voting and aggregate counts after reveal.
@@ -671,6 +673,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-07** — The grade sync regression covers automatic missing-PDF zeros, repeated syncs, existing and excused grades, exclusions, a late verified PDF under the 50/50 policy, and clearing the zero under final-score policy. The manual and scheduled sync use the same SQLite write rules.
 
 - **2026-12-07 (Codex)** — The production Shiny log identified a separate post-draw error in the job-offer picker. Format each drawn wage individually and exercise the picker with two wage snapshots after a single-job draw.
 
@@ -1319,7 +1323,7 @@ Stage the job-offer picker repair on a random-wage date with multiple jobs befor
 
 Stage the final policy brief upload with the companion assignment Worker change. Verify a team upload, an instructor download, and the Google Drive folder before promoting.
 
-Publish a release image with the grade sync fix, verify the correction in deployment staging, then promote that image and confirm the live grade using Sync selected.
+Stage the release image for Cloudflare grade sync. Verify instructor corrections and automatic missing-initial-submission zeros before promotion, then confirm both in the live gradebook using Sync selected.
 
 On the next staging image, verify the Exam questions selection and replacement controls in a browser, then confirm the resulting order in the student fund.
 
