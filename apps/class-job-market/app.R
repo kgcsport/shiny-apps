@@ -8626,7 +8626,15 @@ server <- function(input, output, session) {
     ginfo <- game_info(active)
     if (is.null(ginfo)) return(div(class = "no-game", "Unknown game."))
 
-    if (ginfo$embedded) {
+    if (identical(active, "review-quiz")) {
+      div(class = "game-list-actions",
+        tags$a(href = ginfo$url, target = "_blank", rel = "noopener",
+               class = "btn btn-sm btn-primary", "Open Review Quiz"),
+        if (isTRUE(rv$is_admin) && !isTRUE(rv$impersonating))
+          tags$a(href = paste0(ginfo$url, "?view=slide"), target = "_blank", rel = "noopener",
+                 class = "btn btn-sm btn-outline-primary", "Open instructor slides")
+      )
+    } else if (ginfo$embedded) {
       switch(active,
         bonus_pot         = uiOutput("embedded_bonus_pot"),
         price_war         = uiOutput("embedded_price_war"),

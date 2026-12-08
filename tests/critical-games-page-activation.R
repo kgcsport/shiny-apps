@@ -57,7 +57,13 @@ shiny::testServer(app$server,{
   if(!grepl("Active Now",active_html,fixed=TRUE)||!grepl("active_slot_inner",active_html,fixed=TRUE))
     stop("Active game window did not appear after switching.")
 
-  session$setInputs(games_active_game_sel="",games_set_active_btn=2)
+  session$setInputs(games_active_game_sel="review-quiz",games_set_active_btn=2)
+  session$flushReact();session$elapse(3100);session$flushReact()
+  quiz_html <- paste(as.character(output$active_slot_inner), collapse="")
+  stopifnot(grepl('href="/review-quiz/"', quiz_html, fixed=TRUE),
+            grepl('href="/review-quiz/?view=slide"', quiz_html, fixed=TRUE))
+
+  session$setInputs(games_active_game_sel="",games_set_active_btn=3)
   session$flushReact();session$elapse(3100);session$flushReact()
   cleared <- app$db_query("SELECT active_game FROM scope_arcade_state WHERE scope_key='econ 342::01';")
   if(nrow(cleared)!=1L||!is.na(cleared$active_game[1]))
@@ -65,6 +71,20 @@ shiny::testServer(app$server,{
   cleared_html <- paste(as.character(output$games_tab),collapse="")
   if(grepl("Active Now",cleared_html,fixed=TRUE)||grepl("active_slot_inner",cleared_html,fixed=TRUE))
     stop("Active game window remained after turn-off.")
+})
+
+app$db_exec("UPDATE scope_arcade_state SET active_game='review-quiz' WHERE scope_key='econ 342::01';")
+shiny::testServer(app$server, {
+  rv$authed <- TRUE
+  rv$user_id <- "student@test.edu"
+  rv$course <- rv$active_course <- "ECON 342"
+  rv$section <- rv$active_section <- rv$active_sections <- "01"
+  rv$is_admin <- FALSE
+  session$setInputs(arc_tabs="Games & Demos")
+  session$flushReact()
+  quiz_html <- paste(as.character(output$active_slot_inner), collapse="")
+  stopifnot(grepl('href="/review-quiz/"', quiz_html, fixed=TRUE),
+            !grepl("view=slide", quiz_html, fixed=TRUE))
 })
 
 cat("critical Games-page activation: PASS\n")
