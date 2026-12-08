@@ -181,4 +181,33 @@ stopifnot(grade("sam1@test.edu", "PS2", "econ 342") == 0)
 app$import_worker_grades(verified_ps2, "ECON 342")
 stopifnot(is.na(grade("sam1@test.edu", "PS2", "econ 342")))
 
+# An enrolled student who never opened the Cloudflare problem set has no
+# export row. The actual sync button still records the zero after the due time.
+ps_id <- "econ342-2026-ps02"
+app$assignment_review_gradebook_export <- function() list(
+  rows = data.frame(), assignmentSummary = data.frame(id = ps_id))
+app$assignment_review_assignments <- function() data.frame(
+  id = ps_id, title = "Problem Set 2", gradebookKey = "PS2", courseId = "econ342-2026-fall",
+  dueAt = format(Sys.time() - 3600, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"))
+app$db_exec("INSERT INTO problem_sets(name,cloudflare_assignment_id,extension_target) VALUES('Fixture initial PS2',?,'submission');", list(ps_id))
+product_id <- app$db_query("SELECT MAX(id) id FROM problem_sets;")$id
+app$db_exec("INSERT INTO extension_purchases(problem_set_id,user_id,hours,approval_status) VALUES(?, 'sam2@test.edu', 24, 'approved');",
+            list(product_id))
+shiny::testServer(app$server, {
+  rv$authed <- TRUE; rv$user_id <- "prof@test.edu"; rv$name <- "Prof"; rv$is_admin <- TRUE; rv$admin_role <- "super_admin"
+  rv$course <- "ECON 342"; rv$section <- "01"; rv$active_course <- "ECON 342"; rv$active_section <- "01"; rv$active_sections <- "01"
+  rv$impersonating <- FALSE; session$flushReact()
+  # Remove the earlier Sam 2 fixture grade to check the deadline itself.
+  app$db_exec("DELETE FROM student_grades WHERE user_id='sam2@test.edu' AND assignment_name='PS2' AND course='econ 342';")
+  session$setInputs(sync_cloudflare_assignment = "ps2", sync_cloudflare_grades_btn = 1)
+  stopifnot(grade("sam1@test.edu", "PS2", "econ 342") == 0,
+            grade("bo@test.edu", "PS2", "econ 342") == 34,
+            is.na(grade("sam2@test.edu", "PS2", "econ 342")),
+            is.na(grade("dee@test.edu", "PS2", "econ 102")))
+  app$db_exec("INSERT INTO extension_purchases(problem_set_id,user_id,hours,approval_status) VALUES(?, 'sam1@test.edu', 24, 'approved');",
+              list(product_id))
+  session$setInputs(sync_cloudflare_grades_btn = 2)
+  stopifnot(is.na(grade("sam1@test.edu", "PS2", "econ 342")))
+})
+
 cat("critical worker grade sync: PASS\n")

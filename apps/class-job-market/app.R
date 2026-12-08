@@ -3029,11 +3029,12 @@ worker_row_item_key <- function(row) {
 # row whose courseId is no offering at all is matched as it always was (any
 # active student by ID, then by name) and counted, so the link can be fixed.
 import_worker_grades <- function(rows, course = gradebook_course(), policy = "final_score",
-                                 protected_items = character(0), excluded_items = character(0), only_key = "") {
+                                 protected_items = character(0), excluded_items = character(0), only_key = "",
+                                 assignments = data.frame()) {
   course <- norm_key(course)
   count <- c(synced = 0L, skipped = 0L, filtered = 0L, unmatched_key = 0L, unmatched_student = 0L,
              other_course = 0L, by_name = 0L, unlinked = 0L)
-  if (!is.data.frame(rows) || !nrow(rows)) return(count)
+  if (!is.data.frame(rows)) return(count)
   con <- get_con()
   grade_query <- function(sql, params) DBI::dbGetQuery(con, sql, params = params)
   grade_execute <- function(sql, params) DBI::dbExecute(con, sql, params = params)
@@ -3043,7 +3044,11 @@ import_worker_grades <- function(rows, course = gradebook_course(), policy = "fi
   everyone <- tryCatch(db_query("SELECT user_id,display_name FROM users WHERE COALESCE(is_admin,0)=0 AND COALESCE(active,1)=1 AND COALESCE(is_demo,0)=0;"), error = function(e) data.frame())
   enrolled <- function(offering_id) tryCatch(db_query(
     "SELECT u.user_id, u.display_name FROM enrollments e JOIN users u ON LOWER(u.user_id)=LOWER(e.user_id)
-     WHERE e.offering_id=? AND COALESCE(e.status,'active')='active';", list(offering_id)), error = function(e) data.frame())
+     WHERE e.offering_id=? AND COALESCE(e.status,'active')='active'
+       AND COALESCE(u.active,1)=1 AND COALESCE(u.is_admin,0)=0 AND COALESCE(u.is_demo,0)=0;", list(offering_id)), error = function(e) data.frame())
+  rows <- append_missing_worker_grades(rows, assignments,
+    offerings[offerings$course %in% course, , drop = FALSE], enrolled, grade_query, worker_row_item_key, only_key)
+  if (!nrow(rows)) return(count)
   # What happened to one row, as the names of the counts it adds to. Rows are
   # taken in order: a later row sees the grade an earlier one filed.
   file_row <- function(i) {
@@ -17668,13 +17673,14 @@ server <- function(input, output, session) {
     if (inherits(export, "error")) return(list(ok=FALSE, message=conditionMessage(export)))
     rows <- export$rows %||% data.frame()
     if (!is.data.frame(rows)) rows <- if (length(rows)) do.call(rbind, lapply(rows, as.data.frame, stringsAsFactors=FALSE)) else data.frame()
-    if (!nrow(rows)) {
+    assignments <- worker_grade_schedules(export)
+    n <- import_worker_grades(rows, gradebook_course(), policy, protected_items, excluded_items, selected_key, assignments)
+    if (!nrow(rows) && !any(n)) {
       n_assign <- as.integer(export$assignments %||% 0L)
       summary <- export$assignmentSummary %||% data.frame()
       labels <- if (is.data.frame(summary) && nrow(summary)) paste(sprintf("%s=%s/%s", summary$id, summary$gradebookKey %||% "<missing>", summary$submissionRows %||% 0), collapse=", ") else "none"
       return(list(ok=TRUE, message=sprintf("Worker returned 0 grade rows across %d assignment%s. Keys/submissions: %s", n_assign, if(n_assign==1)"" else "s", labels), rows=0L))
     }
-    n <- import_worker_grades(rows, gradebook_course(), policy, protected_items, excluded_items, selected_key)
     synced <- n[["synced"]]; skipped <- n[["skipped"]]
     notes <- c(
       if (n[["other_course"]]) sprintf("%d row%s belong to another course and were left for it", n[["other_course"]], if (n[["other_course"]] == 1L) "" else "s"),

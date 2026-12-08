@@ -175,6 +175,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Decision Log
 
+- **2026-12-07** — For a numbered ECON 342 problem set linked to a local course offering, use active Classroom Economy enrollments to find missing initial work. Use the assignment deadline from Cloudflare and approved local initial-PDF extensions. Preserve verified work, instructor exceptions, existing grades, and exclusions. A course roster upload to the grading Worker is unnecessary for this gradebook rule.
+
 - **2026-12-07** — Import Cloudflare's missing-initial-submission zero only into a gradebook cell without a saved grade. Keep equivalent manual grades, uploaded grades, and exclusions protected. Record the automatic zero in the existing grade note so that a later verified PDF can replace it under the configured policy. Verify the Sync selected button and scheduled import with a SQLite roster, existing grades, protected items, and a late verified PDF.
 
 - **2026-12-07** — Render a saved class or assignment date as stored when the tracker cannot parse it. This keeps a newly drawn job visible alongside existing assignments and lets the instructor choose a valid date for manual assignment.
@@ -673,6 +675,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-07** — Verified the actual Sync selected button and the scheduled importer with an enrolled student absent from the Cloudflare export. The regression covers the deadline, an approved extension, later clearing an automatic zero, an existing grade, and course scope. The worker grade sync, gradebook UX, per-course gradebook, and enrollment suites passed.
 
 - **2026-12-07** — The grade sync regression covers automatic missing-PDF zeros, repeated syncs, existing and excused grades, exclusions, a late verified PDF under the 50/50 policy, and clearing the zero under final-score policy. The manual and scheduled sync use the same SQLite write rules.
 

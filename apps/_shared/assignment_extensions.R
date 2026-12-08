@@ -175,6 +175,85 @@ worker_gradebook_pct <- function(row, policy) {
   if (submitted && is.finite(pct)) pct else NA_real_
 }
 
+worker_grade_schedules <- function(export) {
+  summary <- export$assignmentSummary
+  if (is.null(export$rows) || !is.data.frame(summary) || !nrow(summary)) return(data.frame())
+  assignments <- assignment_review_assignments()
+  if (!is.data.frame(assignments)) return(data.frame())
+  assignments[assignments$id %in% summary$id, , drop = FALSE]
+}
+
+append_missing_worker_grades <- function(rows, assignments, offerings, enrolled, query,
+                                         item_key, only_key = "", now = Sys.time()) {
+  if (!is.data.frame(assignments) || !nrow(assignments) || !nrow(offerings)) return(rows)
+  clean <- function(values) tolower(trimws(ifelse(is.na(values), "", as.character(values))))
+  eligible <- grepl("^econ342-[0-9]{4}-ps[0-9]+$", assignments$id) &
+    clean(assignments$courseId) %in% clean(offerings$offering_id)
+  assignments <- assignments[eligible, , drop = FALSE]
+  if (!nrow(assignments)) return(rows)
+
+  if (nrow(rows)) {
+    # For mapped offerings, use the local enrollment and extensions to determine all automatic zeros.
+    supplied_zeros <- rows$gradeSource %in% "missing_initial_submission" &
+      rows$assignmentId %in% assignments$id
+    if (length(supplied_zeros)) rows <- rows[!supplied_zeros, , drop = FALSE]
+  }
+
+  synthetic <- lapply(seq_len(nrow(assignments)), function(i) {
+    assignment <- assignments[i, , drop = FALSE]
+    key <- item_key(list(gradebookKey = assignment$gradebookKey, assignmentTitle = assignment$title))
+    if (nzchar(only_key) && !identical(only_key, key)) return(NULL)
+    due <- as.POSIXct(assignment$dueAt, format = "%Y-%m-%dT%H:%M:%OSZ", tz = "UTC")
+    if (is.na(due) || now < due) return(NULL)
+    roster <- enrolled(clean(assignment$courseId))
+    if (!nrow(roster)) return(NULL)
+    user_ids <- clean(roster$user_id)
+    display_names <- clean(roster$display_name)
+    existing <- rows[rows$assignmentId %in% assignment$id, , drop = FALSE]
+
+    submitted <- character(0)
+    if (nrow(existing)) {
+      for (nm in c("gradeSource", "scanVerifiedAt", "status", "completionOverride", "studentEmail", "externalId", "studentName"))
+        if (is.null(existing[[nm]])) existing[[nm]] <- ""
+      evidence <- existing[clean(existing$scanVerifiedAt) != "" |
+        existing$status %in% "submitted" | existing$gradeSource %in% "instructor_override" |
+        existing$completionOverride %in% c("pdf", "self_grading"), , drop = FALSE]
+      for (j in seq_len(nrow(evidence))) {
+        ids <- clean(c(evidence$studentEmail[j], evidence$externalId[j]))
+        matches <- user_ids %in% ids[nzchar(ids)]
+        # In uncertain matches, avoid assigning a zero where this may be a student's verified work.
+        if (!any(matches) && nzchar(clean(evidence$studentName[j])))
+          matches <- display_names == clean(evidence$studentName[j])
+        submitted <- c(submitted, user_ids[matches])
+      }
+    }
+
+    extensions <- query("SELECT LOWER(TRIM(ep.user_id)) user_id, SUM(ep.hours) hours
+      FROM extension_purchases ep JOIN problem_sets ps ON ps.id=ep.problem_set_id
+      WHERE ps.cloudflare_assignment_id=? AND COALESCE(ps.extension_target,'submission')='submission'
+        AND COALESCE(ep.approval_status,'approved')='approved'
+        AND COALESCE(ep.refund_status,'not_refunded')<>'refunded'
+      GROUP BY LOWER(TRIM(ep.user_id));", list(assignment$id))
+    hours <- extensions$hours[match(user_ids, extensions$user_id)]
+    hours[is.na(hours)] <- 0
+    remaining <- !user_ids %in% submitted
+    missing <- roster[remaining, , drop = FALSE]
+    if (!nrow(missing)) return(NULL)
+    data.frame(assignmentId = assignment$id, assignmentTitle = assignment$title,
+      gradebookKey = assignment$gradebookKey %||% NA_character_, courseId = assignment$courseId,
+      externalId = missing$user_id, studentEmail = "", studentName = missing$display_name,
+      status = ifelse(now >= due + 3600 * hours[remaining], "missing", "initial_submission_pending"),
+      score = 0, maxPoints = 100, gradePct = 0,
+      gradeSource = "missing_initial_submission", stringsAsFactors = FALSE)
+  })
+  synthetic <- do.call(rbind, synthetic)
+  if (is.null(synthetic)) return(rows)
+  if (!nrow(rows)) return(synthetic)
+  for (nm in setdiff(names(synthetic), names(rows))) rows[[nm]] <- NA
+  for (nm in setdiff(names(rows), names(synthetic))) synthetic[[nm]] <- NA
+  rbind(rows, synthetic[, names(rows), drop = FALSE])
+}
+
 write_worker_grade <- function(row, policy, uid, item, course, title, protected_item,
                                course_where, course_params, query, execute, upsert) {
   missing_note <- "Cloudflare: Missing initial submission"
@@ -185,6 +264,11 @@ write_worker_grade <- function(row, policy, uid, item, course, title, protected_
 
   if (identical(row$gradeSource[1], "missing_initial_submission")) {
     pct <- suppressWarnings(as.numeric(row$gradePct[1]))
+    if (identical(row$status[1], "initial_submission_pending")) {
+      cleared <- execute(paste0("DELETE FROM student_grades WHERE ", where, " AND week_tag=? AND grade_pct=0;"),
+        c(params, list(missing_note)))
+      return(if (cleared) "synced" else character(0))
+    }
     if (!identical(row$status[1], "missing") || !isTRUE(pct == 0))
       return(character(0))
     inserted <- execute(paste0(
