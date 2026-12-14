@@ -387,6 +387,7 @@ stopifnot(post("/api/reweight-revision", revision)$status == 401L,
 revision_result <- post("/api/reweight-revision", revision, "ben@test.edu")
 stopifnot(revision_result$status == 200L, revision_result$json$prices$on_hand == 2,
           isTRUE(revision_result$json$prices$reweight_form$pending_revision),
+          revision_result$json$prices$reweight_form$pending_id == hub$rw_pending_request("ben@test.edu")$id,
           revision_result$json$prices$reweight_form$remaining == 4L,
           post("/api/reweight-revision", revision, "ben@test.edu")$status == 409L)
 hub$set_setting("reweight_spending_enabled", "0")

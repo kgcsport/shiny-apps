@@ -196,6 +196,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Decision Log
 
+- **2026-12-14** — Show a Revise button and a numbered receipt. An instructor can submit through View as Student within their authorized course and sections, with the submitting instructor recorded on the request. Open pending reviews at the top of Grades & Gradebook and refresh the queue when another session files a request. The original payment and grading rules still apply.
+
 - **2026-12-14** — Students may propose a replacement for a paid grade-reweight request during the existing spending window. The replacement uses the same number of percentage points and the original token debit. An instructor must approve the replacement. A declined revision retains the original purchase and its prior approval status. A revision can move weight from an individual assignment into a different category, including from the final to Participation or Problem Sets.
 
 - **2026-12-08** — Student candidate-question views show only exams with active questions and only active prompts within them. Hidden reveals still count toward the exam's cumulative prices and stay in the purchase records. Remove from queue archives the prompt, including one with funding or a completed reveal, and Add back restores it as active. Pending pledges stay in the same exam and pool.
@@ -708,6 +710,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-14** — Fixed a silent submission block in View as Student and moved review actions out of the raw-grade section. Chromium verified instructor submission, inline validation, a numbered receipt, a separate open review queue updating and approving, and Student Lite submission and rejection feedback. Staging image `class-job-market-reweight-receipts:local` (`6ff6e3ec836d`).
 
 - **2026-12-14** — Added grade-reweight revisions to Shiny Spend, Student Lite, and the instructor's gradebook review queue. Added coverage for replacing a paid midterm-to-final move, returning the weight to the midterm, moving final exam weight to Problem Sets, and keeping one debit through approval, decline, and retry.
 
@@ -1368,7 +1372,7 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Next actions
 
-Include grade-reweight revisions in the next coordinated hub and Student Lite release. The local staging image `class-job-market-reallocation:local` (`45478ac06553`) passed a browser walkthrough of student submission, instructor approval and decline, student feedback, gradebook weights, and wallet balance. Production promotion is pending.
+Release the tested grade-reweight submission and review fixes in the next coordinated Shiny and Student Lite update.
 
 Stage the job-offer picker repair on a random-wage date with multiple jobs before promoting it.
 

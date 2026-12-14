@@ -581,7 +581,11 @@
 
   // Ask to move grade weight: choose, see the price, then confirm that price.
   function reweightForm(card, f) {
-    if (f.pending) { add(card, 'p', {}, 'Your ' + f.pending + '-point ' + (f.pending_revision ? 'revision' : 'reweight request') + ' is awaiting instructor review.'); return; }
+    if (f.pending) {
+      add(card, 'p', { 'class': 'status open', role: 'status' }, (f.pending_revision ? 'Revision' : 'Reweight request') +
+        ' #' + f.pending_id + ' submitted for instructor review (' + f.pending + ' percentage points).');
+      return;
+    }
     if (f.remaining < 1) { add(card, 'p', {}, 'You have used your full allowance of ' + f.max + ' points.'); return; }
     add(card, 'p', { 'class': 'revealed-head' }, 'Ask to move weight');
     add(card, 'p', { 'class': 'sub' }, 'You can move ' + f.remaining + ' more of ' + f.max + ' points. Your instructor reviews every request.');
@@ -617,10 +621,15 @@
   function reweightRevisionForm(card, f) {
     if (f.revision_feedback) add(card, 'p', { role: 'status' }, 'Revision declined. ' + f.revision_feedback);
     if (!f.purchases.length) return;
-    var details = add(card, 'details');
-    add(details, 'summary', {}, 'Revise a purchase');
-    add(details, 'p', { 'class': 'sub' }, 'Choose a new move for the same percentage points. It uses the tokens you already paid and takes effect after your instructor approves.');
-    var form = add(details, 'form', { 'class': 'pay' });
+    var open = add(card, 'button', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'rw-revision' }, 'Revise');
+    var panel = add(card, 'div', { id: 'rw-revision', hidden: '' });
+    add(panel, 'p', { 'class': 'sub' }, 'Choose a new move for the same percentage points. It uses the tokens you already paid and takes effect after your instructor approves.');
+    var form = add(panel, 'form', { 'class': 'pay' });
+    open.addEventListener('click', function () {
+      panel.hidden = !panel.hidden;
+      open.setAttribute('aria-expanded', String(!panel.hidden));
+      if (!panel.hidden) purchase.focus();
+    });
     function select(label) {
       return add(add(form, 'label', {}, label + ' '), 'select');
     }
@@ -640,10 +649,12 @@
       fill(to, level.value === 'assignment' ? f.assignment : f.category);
     }
     level.addEventListener('change', lists); lists();
-    add(form, 'button', { type: 'submit' }, 'Request revision');
+    var submit = add(form, 'button', { type: 'submit' }, 'Submit for approval');
     form.addEventListener('submit', function (event) {
       event.preventDefault();
-      act('api/reweight-revision', { id: Number(purchase.value), level: level.value, from: from.value, to: to.value }, 'prices');
+      submit.disabled = true;
+      act('api/reweight-revision', { id: Number(purchase.value), level: level.value, from: from.value, to: to.value }, 'prices')
+        .finally(function () { submit.disabled = false; });
     });
   }
 

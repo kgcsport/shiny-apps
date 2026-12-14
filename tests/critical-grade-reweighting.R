@@ -201,6 +201,38 @@ stopifnot(applied$status == "approved", applied$ledger_id == purchased$ledger_id
           sum(grade_weights()) == sum(base_weights), app$rw_points_requested("cara@test.edu") == 2L,
           cara_balance() == paid_balance)
 
+# The instructor can submit while viewing as a student and review a request
+# from Grades & Gradebook even when the course has no raw grade rows.
+app$db_exec("DELETE FROM student_grades;")
+shiny::testServer(app$server, {
+  rv$authed <- TRUE; rv$user_id <- "admin@test.edu"; rv$name <- "Instructor"
+  rv$course <- "ECON 342"; rv$section <- "01"; rv$active_course <- "ECON 342"
+  rv$active_section <- "01"; rv$active_sections <- "01"; rv$is_admin <- TRUE
+  rv$admin_role <- "super_admin"; rv$impersonating <- FALSE
+  session$setInputs(arc_tabs="Settings", config_action="gradebook")
+  stopifnot(grepl('rw_gradebook_requests_panel', paste(as.character(output$config_panel), collapse=""), fixed=TRUE))
+  session$setInputs(impersonate_uid="cara@test.edu")
+  stopifnot(isTRUE(rv$impersonating))
+  session$setInputs(arc_tabs="Spend", open_reweight=1L)
+  stopifnot(grepl('id="open_reweight_revision"', paste(as.character(output$spend_form), collapse=""), fixed=TRUE))
+  session$setInputs(open_reweight_revision=1L)
+  session$setInputs(rw_revision_id=applied$id, rw_revision_level="assignment_to_category",
+    rw_revision_from="Midterm", rw_revision_to="Problem Sets", submit_reweight_revision=1L)
+  filed_for_student <- app$rw_pending_request("cara@test.edu")
+  stopifnot(nrow(filed_for_student) == 1L,
+    grepl(sprintf("Revision #%d submitted for instructor review", filed_for_student$id),
+          paste(as.character(output$spend_form), collapse=""), fixed=TRUE),
+    app$db_query("SELECT submitted_by FROM grade_reweight_requests WHERE id=?;",
+      list(filed_for_student$id))$submitted_by == "admin@test.edu")
+  session$setInputs(stop_impersonate_btn=1L, arc_tabs="Settings")
+  queue <- paste(as.character(output$rw_gradebook_requests_panel), collapse="")
+  stopifnot(grepl("1 pending", queue, fixed=TRUE), grepl("Submitted by Instructor", queue, fixed=TRUE),
+            grepl(sprintf("Revision #%d", filed_for_student$id), queue, fixed=TRUE))
+  session$setInputs(approve_grade_reweight_request=filed_for_student$id)
+  stopifnot(!nrow(app$rw_pending_request("cara@test.edu")), cara_balance() == paid_balance,
+            grepl("0 pending", paste(as.character(output$rw_gradebook_requests_panel), collapse=""), fixed=TRUE))
+})
+
 source_text <- paste(readLines(app_path, warn=FALSE), collapse="\n")
 stopifnot(grepl('type="button"', source_text, fixed=TRUE))
 stopifnot(grepl("{priority:'event'});return false;", source_text, fixed=TRUE))

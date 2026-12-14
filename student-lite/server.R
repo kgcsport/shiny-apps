@@ -358,6 +358,7 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     if (nrow(pending)) purchases <- purchases[purchases$id == pending$id, , drop = FALSE]
     c(list(max = hub$get_rw_max_points(), remaining = hub$rw_remaining_points(user$user_id),
            pending = if (nrow(pending)) as.integer(pending$points[1]),
+           pending_id = if (nrow(pending)) as.integer(pending$id[1]),
            pending_revision = nrow(pending) > 0L && !is.na(pending$replaces_id[1]),
            revision_feedback = hub$reweight_revision_feedback(user$user_id),
            purchases = rows_of(purchases, function(row) list(id = as.integer(row$id),
