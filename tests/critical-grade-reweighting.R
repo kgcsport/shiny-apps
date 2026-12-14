@@ -147,6 +147,60 @@ stopifnot(cara_extensions()$refund == "refunded", cara_balance() == before, told
 as_cara(refund_extension_purchase=bought$id)                  # not twice
 stopifnot(cara_balance() == before, told$revoked == 1L)
 
+# A revision can replace a paid move from Midterm to Final with one from
+# Final to the whole Problem Sets category. Rejecting or retrying has no debit.
+app$db_exec("UPDATE gradebook_item_names SET item_name='Midterm' WHERE category_id=102 AND item_index=1;")
+app$db_exec("UPDATE gradebook_item_names SET item_name='Final' WHERE category_id=102 AND item_index=2;")
+app$db_exec("DELETE FROM grade_reweight_requests WHERE user_id='cara@test.edu';")
+app$db_exec("INSERT INTO student_grades(user_id,assignment_name,score,max_score,grade_pct) VALUES
+  ('cara@test.edu','Midterm',80,100,80),('cara@test.edu','Final',40,100,40),
+  ('cara@test.edu','PS1',100,100,100),('cara@test.edu','PS2',90,100,90);")
+as_cara(rw_level="assignment", rw_from="Midterm", rw_to="Final", rw_points=2, submit_reweight=1L)
+purchased <- app$db_query("SELECT * FROM grade_reweight_requests WHERE user_id='cara@test.edu';")
+stopifnot(nrow(purchased) == 1L, purchased$status == "pending", purchased$points == 2L)
+paid_balance <- cara_balance()
+revisions <- function() app$db_query("SELECT * FROM grade_reweight_requests WHERE replaces_id=? ORDER BY id;", list(purchased$id))
+grade_weights <- function() setNames(app$compute_student_grade("cara@test.edu")$items$item_weight,
+                                      c("PS1", "PS2", "Midterm", "Final"))
+revise <- function(from = "Final", to = "Problem Sets") as_cara(
+  rw_revision_id=purchased$id, rw_revision_level="assignment_to_category",
+  rw_revision_from=from, rw_revision_to=to, submit_reweight_revision=1L)
+as_instructor <- function(...) shiny::testServer(app$server, {
+  rv$authed <- TRUE; rv$user_id <- "admin@test.edu"; rv$name <- "Instructor"; rv$course <- "ECON 342"; rv$section <- "01"
+  rv$is_admin <- TRUE; rv$admin_role <- "super_admin"; rv$active_course <- "ECON 342"; rv$active_section <- "01"; rv$active_sections <- "01"
+  rv$impersonating <- FALSE
+  do.call(session$setInputs, list(...)); session$flushReact()
+})
+base_weights <- grade_weights()
+revise(to="Policy Project")  # overlapping assignment/category
+stopifnot(nrow(revisions()) == 0L)
+revise()
+pending_revision <- revisions()
+stopifnot(nrow(pending_revision) == 1L, pending_revision$status == "pending",
+          is.na(pending_revision$ledger_id), cara_balance() == paid_balance,
+          identical(grade_weights(), base_weights), app$rw_points_requested("cara@test.edu") == 2L)
+revise()
+stopifnot(nrow(revisions()) == 1L)
+as_instructor(reject_grade_reweight_request=list(id=pending_revision$id, note="Please review the original first."))
+stopifnot(app$rw_pending_request("cara@test.edu")$id == purchased$id, cara_balance() == paid_balance)
+as_instructor(approve_grade_reweight_request=purchased$id)
+stopifnot(all(grade_weights() == base_weights + c(0, 0, -2, 2)))
+revise()
+pending_revision <- tail(revisions(), 1L)
+as_instructor(reject_grade_reweight_request=list(id=pending_revision$id, note="Keep the original move."))
+stopifnot(all(grade_weights() == base_weights + c(0, 0, -2, 2)), cara_balance() == paid_balance)
+revise()
+pending_revision <- tail(revisions(), 1L)
+stopifnot(all(grade_weights() == base_weights + c(0, 0, -2, 2)), cara_balance() == paid_balance)
+as_instructor(approve_grade_reweight_request=pending_revision$id)
+as_instructor(approve_grade_reweight_request=pending_revision$id)
+applied <- tail(revisions(), 1L)
+stopifnot(applied$status == "approved", applied$ledger_id == purchased$ledger_id,
+          app$db_query("SELECT status FROM grade_reweight_requests WHERE id=?;", list(purchased$id))$status == "superseded",
+          isTRUE(all.equal(unname(grade_weights()), unname(base_weights + c(1, 1, 0, -2)))),
+          sum(grade_weights()) == sum(base_weights), app$rw_points_requested("cara@test.edu") == 2L,
+          cara_balance() == paid_balance)
+
 source_text <- paste(readLines(app_path, warn=FALSE), collapse="\n")
 stopifnot(grepl('type="button"', source_text, fixed=TRUE))
 stopifnot(grepl("{priority:'event'});return false;", source_text, fixed=TRUE))

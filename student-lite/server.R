@@ -354,8 +354,15 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     assignment = as.list(unique(as.character(unlist(hub$get_all_gradebook_items(), use.names = FALSE)))))
   reweight_form <- function(user) {
     pending <- hub$rw_pending_request(user$user_id)
+    purchases <- hub$reweight_revision_choices(user$user_id)
+    if (nrow(pending)) purchases <- purchases[purchases$id == pending$id, , drop = FALSE]
     c(list(max = hub$get_rw_max_points(), remaining = hub$rw_remaining_points(user$user_id),
-           pending = if (nrow(pending)) as.integer(pending$points[1])), reweight_choices())
+           pending = if (nrow(pending)) as.integer(pending$points[1]),
+           pending_revision = nrow(pending) > 0L && !is.na(pending$replaces_id[1]),
+           revision_feedback = hub$reweight_revision_feedback(user$user_id),
+           purchases = rows_of(purchases, function(row) list(id = as.integer(row$id),
+             label = hub$reweight_revision_label(row$from_category, row$to_category, row$points)))),
+      reweight_choices())
   }
   reweight_request <- function(body) {
     one <- function(x) if (is.character(x) && length(x) == 1L && !is.na(x)) x else ""
@@ -924,6 +931,15 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     if (method == "POST" && path == "/api/reweight") {
       body <- read_body(req)
       result <- hub$with_setting_context(setting_context(user), { done <- reweight_buy(user, body); c(done, list(prices = prices(user))) })
+      return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
+    }
+    if (method == "POST" && path == "/api/reweight-revision") {
+      body <- read_body(req)
+      if (is.null(body)) return(lite_json(list(error = "Bad request"), 400L))
+      result <- hub$with_setting_context(setting_context(user), {
+        outcome <- hub$reweight_revision_request(user$user_id, scope_key(user), body$id, body$from, body$to, body$level)
+        list(ok = identical(outcome$type, "message"), message = outcome$message, prices = prices(user))
+      })
       return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
     }
     if (method == "POST" && path == "/api/name") {

@@ -566,6 +566,7 @@
         }).catch(function () { answer.textContent = 'Could not reach the server. Nothing was changed.'; });
       });
     }
+    if (f.revision_feedback) add(card, 'p', { role: 'status' }, 'Revision declined. ' + f.revision_feedback);
     if (!f.purchases.length) return;
     add(card, 'p', { 'class': 'revealed-head' }, 'Your extensions');
     add(card, 'p', { 'class': 'sub' }, 'Before the original deadline you can refund an extension yourself. After it, you can ask; your instructor decides.');
@@ -580,7 +581,7 @@
 
   // Ask to move grade weight: choose, see the price, then confirm that price.
   function reweightForm(card, f) {
-    if (f.pending) { add(card, 'p', {}, 'You have a ' + f.pending + '-point request waiting for your instructor. You can ask again once it is reviewed.'); return; }
+    if (f.pending) { add(card, 'p', {}, 'Your ' + f.pending + '-point ' + (f.pending_revision ? 'revision' : 'reweight request') + ' is awaiting instructor review.'); return; }
     if (f.remaining < 1) { add(card, 'p', {}, 'You have used your full allowance of ' + f.max + ' points.'); return; }
     add(card, 'p', { 'class': 'revealed-head' }, 'Ask to move weight');
     add(card, 'p', { 'class': 'sub' }, 'You can move ' + f.remaining + ' more of ' + f.max + ' points. Your instructor reviews every request.');
@@ -613,6 +614,39 @@
     });
   }
 
+  function reweightRevisionForm(card, f) {
+    if (f.revision_feedback) add(card, 'p', { role: 'status' }, 'Revision declined. ' + f.revision_feedback);
+    if (!f.purchases.length) return;
+    var details = add(card, 'details');
+    add(details, 'summary', {}, 'Revise a purchase');
+    add(details, 'p', { 'class': 'sub' }, 'Choose a new move for the same percentage points. It uses the tokens you already paid and takes effect after your instructor approves.');
+    var form = add(details, 'form', { 'class': 'pay' });
+    function select(label) {
+      return add(add(form, 'label', {}, label + ' '), 'select');
+    }
+    function fill(node, choices) {
+      node.textContent = '';
+      choices.forEach(function (choice) { add(node, 'option', { value: choice }, choice); });
+    }
+    var purchase = select('Purchase to revise');
+    f.purchases.forEach(function (row) { add(purchase, 'option', { value: row.id }, row.label); });
+    var level = select('Move weight between');
+    add(level, 'option', { value: 'category' }, 'Categories');
+    if (f.assignment.length > 1) add(level, 'option', { value: 'assignment' }, 'Individual assignments');
+    if (f.assignment.length) add(level, 'option', { value: 'assignment_to_category' }, 'An assignment and a different category');
+    var from = select('Move weight from'), to = select('Move weight to');
+    function lists() {
+      fill(from, level.value === 'category' ? f.category : f.assignment);
+      fill(to, level.value === 'assignment' ? f.assignment : f.category);
+    }
+    level.addEventListener('change', lists); lists();
+    add(form, 'button', { type: 'submit' }, 'Request revision');
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      act('api/reweight-revision', { id: Number(purchase.value), level: level.value, from: from.value, to: to.value }, 'prices');
+    });
+  }
+
   function renderPrices(data, box) {
     function lines(parent, text, cls) { [].concat(text || []).forEach(function (t) { add(parent, 'p', cls ? { 'class': cls } : {}, t); }); }
     function how(parent, pair) { var p = add(parent, 'p'); add(p, 'strong', {}, pair[0]); p.appendChild(document.createTextNode(' ' + pair[1])); }
@@ -642,7 +676,10 @@
       table(card, [{ text: 'Points moved in total' }, { text: 'Tokens in total', n: 1 }, { text: 'This point costs', n: 1 }],
             rows(data.reweight.rows, ['points', 'total', 'this']));
       lines(card, data.reweight.standing); how(card, data.reweight.how); lines(card, data.reweight.lines, 'sub');
-      if (data.reweight_form) reweightForm(card, data.reweight_form);
+      if (data.reweight_form) {
+        reweightForm(card, data.reweight_form);
+        reweightRevisionForm(card, data.reweight_form);
+      }
     }
     if (data.flex_question) {
       any = true; card = section(box, data.flex_question.title); lines(card, data.flex_question.intro);

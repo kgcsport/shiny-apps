@@ -196,6 +196,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Decision Log
 
+- **2026-12-14** — Students may propose a replacement for a paid grade-reweight request during the existing spending window. The replacement uses the same number of percentage points and the original token debit. An instructor must approve the replacement. A declined revision retains the original purchase and its prior approval status. A revision can move weight from an individual assignment into a different category, including from the final to Participation or Problem Sets.
+
 - **2026-12-08** — Student candidate-question views show only exams with active questions and only active prompts within them. Hidden reveals still count toward the exam's cumulative prices and stay in the purchase records. Remove from queue archives the prompt, including one with funding or a completed reveal, and Add back restores it as active. Pending pledges stay in the same exam and pool.
 
 - **2026-12-08** — Pending Candidate Question Fund pledges and locked prices follow the next unrevealed position within the same exam and funding pool. An empty active queue holds its pledges until a prompt returns. The prompt shown at reveal keeps the completed receipts. The question table has local exam and section positions, exact swaps, and a compact view.
@@ -706,6 +708,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-14** — Added grade-reweight revisions to Shiny Spend, Student Lite, and the instructor's gradebook review queue. Added coverage for replacing a paid midterm-to-final move, returning the weight to the midterm, moving final exam weight to Problem Sets, and keeping one debit through approval, decline, and retry.
 
 - **2026-12-08** — Chromium on isolated image `b373551f5387` showed the active Final and hid a deactivated Midterm with a recorded reveal. The Student Lite HTTP tests cover both the question and price endpoints, and a real SQLite trigger verifies rollback. The exam funding, rich content, Settings, and Class Job Market smoke suites passed. On the same image, Chromium verified dragging, archiving a previously pledged prompt, adding it back, and 12 rows at under 36 pixels each.
 
@@ -1363,6 +1367,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-11-30 (Codex)** — Removed the mistaken Review Quiz short-answer tab/uploader and its test, added rich ZIP import and instructor previews to the existing Candidate Question Fund, and added an end-to-end regression for inactive review, activation, table/graph reveal, and answer-key exclusion. The original Review Quiz payout smoke and Candidate Question Fund regression still pass.
 
 ## Next actions
+
+Include grade-reweight revisions in the next coordinated hub and Student Lite release. The local staging image `class-job-market-reallocation:local` (`45478ac06553`) passed a browser walkthrough of student submission, instructor approval and decline, student feedback, gradebook weights, and wallet balance. Production promotion is pending.
 
 Stage the job-offer picker repair on a random-wage date with multiple jobs before promoting it.
 

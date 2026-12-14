@@ -874,6 +874,7 @@ ensure_column("grade_reweight_requests", "rejection_note TEXT")
 ensure_column("grade_reweight_requests", "refund_ledger_id INTEGER")
 # A request belongs to one student in one course.
 ensure_column("grade_reweight_requests", "course TEXT")
+ensure_column("grade_reweight_requests", "replaces_id INTEGER")
 # A student may have one request awaiting review in a course.  This database
 # guard closes the double-click / two-browser race that UI validation alone
 # cannot prevent.
@@ -2869,7 +2870,8 @@ rw_points_requested <- function(uid) {
   if (is.null(uid) || !length(uid) || !nzchar(trimws(as.character(uid[1])))) return(0)
   val <- tryCatch(db_query(
     sprintf("SELECT COALESCE(SUM(points),0) AS total FROM grade_reweight_requests
-     WHERE LOWER(user_id)=LOWER(?) AND COALESCE(status,'pending') <> 'rejected' AND %s=?;", row_course_sql("grade_reweight_requests")),
+     WHERE LOWER(user_id)=LOWER(?) AND %s=?
+       AND (status IN ('approved','revision_held') OR (COALESCE(status,'pending')='pending' AND replaces_id IS NULL));", row_course_sql("grade_reweight_requests")),
     list(uid[1], gradebook_course(uid[1])))$total[1], error=function(e) 0)
   val <- suppressWarnings(as.numeric(val %||% 0))
   if (!is.finite(val) || val < 0) 0 else as.integer(val)
@@ -2916,7 +2918,7 @@ rw_remaining_points <- function(uid) {
 rw_pending_request <- function(uid) {
   if (is.null(uid) || !length(uid) || !nzchar(trimws(as.character(uid[1])))) return(data.frame())
   tryCatch(db_query(
-    sprintf("SELECT id, points, cost, created_at FROM grade_reweight_requests
+    sprintf("SELECT id, points, cost, created_at, replaces_id FROM grade_reweight_requests
      WHERE LOWER(user_id)=LOWER(?) AND COALESCE(status,'pending')='pending' AND %s=?
      ORDER BY created_at DESC LIMIT 1;", row_course_sql("grade_reweight_requests")),
     list(uid[1], gradebook_course(uid[1]))), error=function(e) data.frame())
@@ -3284,6 +3286,18 @@ parse_grade_categories <- function() {
   }, error = function(e) data.frame(name=character(0), weight=numeric(0)))
 }
 
+reweight_item_indices <- function(cats, items, name, assignment) {
+  key <- function(x) tolower(trimws(as.character(x)))
+  if (assignment) {
+    match <- which(key(items$item_name) == key(name))
+    if (length(match) == 1L) return(match)
+  } else {
+    match <- which(key(cats$name) == key(name))
+    if (length(match) == 1L) return(which(items$cat_idx == match))
+  }
+  integer(0)
+}
+
 apply_grade_reweight_requests <- function(cats, all_items, requests = data.frame()) {
   if (!nrow(cats) || !nrow(all_items) || !nrow(requests))
     return(list(cats = cats, items = all_items))
@@ -3294,36 +3308,23 @@ apply_grade_reweight_requests <- function(cats, all_items, requests = data.frame
     if (!is.finite(points) || points <= 0) next
     from_key <- key(request$from_category[1])
     to_key <- key(request$to_category[1])
-    if (!nzchar(from_key) || !nzchar(to_key) || identical(from_key, to_key)) next
+    if (!nzchar(from_key) || !nzchar(to_key)) next
     level <- key(request$level[1] %||% "category")
 
-    if (identical(level, "assignment")) {
-      from_idx <- which(key(all_items$item_name) == from_key)
-      to_idx <- which(key(all_items$item_name) == to_key)
-      if (length(from_idx) != 1L || length(to_idx) != 1L || from_idx == to_idx) next
-      moved <- min(points, max(0, as.numeric(all_items$item_weight[from_idx] %||% 0)))
-      if (!is.finite(moved) || moved <= 0) next
-      all_items$item_weight[from_idx] <- all_items$item_weight[from_idx] - moved
-      all_items$item_weight[to_idx] <- all_items$item_weight[to_idx] + moved
+    from_items <- reweight_item_indices(cats, all_items, from_key, level %in% c("assignment", "assignment_to_category"))
+    to_items <- reweight_item_indices(cats, all_items, to_key, level == "assignment")
+    if (!length(from_items) || !length(to_items) || length(intersect(from_items, to_items))) next
+    from_total <- sum(all_items$item_weight[from_items], na.rm = TRUE)
+    moved <- min(points, max(0, from_total))
+    if (!is.finite(moved) || moved <= 0) next
+    all_items$item_weight[from_items] <-
+      all_items$item_weight[from_items] * ((from_total - moved) / from_total)
+    to_total <- sum(all_items$item_weight[to_items], na.rm = TRUE)
+    if (is.finite(to_total) && to_total > 0) {
+      all_items$item_weight[to_items] <-
+        all_items$item_weight[to_items] + moved * all_items$item_weight[to_items] / to_total
     } else {
-      from_cat <- which(key(cats$name) == from_key)
-      to_cat <- which(key(cats$name) == to_key)
-      if (length(from_cat) != 1L || length(to_cat) != 1L || from_cat == to_cat) next
-      from_items <- which(all_items$cat_idx == from_cat)
-      to_items <- which(all_items$cat_idx == to_cat)
-      if (!length(from_items) || !length(to_items)) next
-      from_total <- sum(all_items$item_weight[from_items], na.rm = TRUE)
-      moved <- min(points, max(0, from_total))
-      if (!is.finite(moved) || moved <= 0) next
-      all_items$item_weight[from_items] <-
-        all_items$item_weight[from_items] * ((from_total - moved) / from_total)
-      to_total <- sum(all_items$item_weight[to_items], na.rm = TRUE)
-      if (is.finite(to_total) && to_total > 0) {
-        all_items$item_weight[to_items] <-
-          all_items$item_weight[to_items] + moved * all_items$item_weight[to_items] / to_total
-      } else {
-        all_items$item_weight[to_items] <- moved / length(to_items)
-      }
+      all_items$item_weight[to_items] <- moved / length(to_items)
     }
   }
 
@@ -3371,7 +3372,7 @@ participation_grade_pct <- function(earned, target) {
 }
 
 compute_student_grade <- function(uid, exclude_assignments = character(0),
-                                  preview_reweight = data.frame()) {
+                                  preview_reweight = data.frame(), omit_reweight = NA_integer_, weights_only = FALSE) {
   cats      <- gradebook_categories_for(gradebook_course(uid))
   inames_df <- tryCatch(db_query(
     "SELECT * FROM gradebook_item_names ORDER BY category_id, item_index;"),
@@ -3435,10 +3436,13 @@ compute_student_grade <- function(uid, exclude_assignments = character(0),
      FROM grade_reweight_requests
      WHERE LOWER(user_id)=LOWER(?) AND COALESCE(status,'pending')='approved' AND %s=?
      ORDER BY id;", row_course_sql("grade_reweight_requests")), list(uid, gradebook_course(uid))), error = function(e) data.frame())
+  approved_reweights <- approved_reweights[!approved_reweights$id %in% omit_reweight, , drop = FALSE]
   requests <- if (nrow(preview_reweight)) rbind(approved_reweights, preview_reweight) else approved_reweights
   adjusted <- apply_grade_reweight_requests(cats, all_items, requests)
   cats <- adjusted$cats
   all_items <- adjusted$items
+
+  if (weights_only) return(adjusted)
 
   # A documented individual exam drop removes only that item and transfers its
   # configured weight to the selected final item. The original grade remains stored.
@@ -4613,6 +4617,8 @@ reweight_checkout <- function(uid, dname, scope_key, from, to, level, points, se
   if (nrow(rw_pending_request(uid)))
     return(list(message = "You already have a grade-reweight request awaiting instructor review.", type = "warning"))
   from <- from %||% ""; to <- to %||% ""; level <- level %||% "category"
+  if (length(level) != 1L || !level %in% c("category", "assignment"))
+    return(list(message = "Choose categories or individual assignments.", type = "error"))
   if (identical(from, to))
     return(list(message = if (level == "assignment") "From and to assignments must differ." else "From and to categories must differ.", type = "error"))
   point_check <- validate_rw_request_points(uid, points %||% 1)
@@ -4636,6 +4642,130 @@ reweight_checkout <- function(uid, dname, scope_key, from, to, level, points, se
     return(list(message = "Another grade-reweight request is already pending; your attempted request was not submitted and the tokens were restored.", type = "warning"))
   }
   list(message = sprintf("Request submitted (%d tokens spent). Your instructor will review it.", as.integer(cost)), type = "message")
+}
+
+# A revision carries the original debit. Until approval, the old adjustment
+# continues to apply if approved, or waits for review if it was still pending.
+reweight_revision_choices <- function(uid) {
+  db_query(sprintf(
+    "SELECT id, from_category, to_category, points, status FROM grade_reweight_requests
+     WHERE LOWER(user_id)=LOWER(?) AND %s=? AND ledger_id IS NOT NULL
+       AND (status='approved' OR (COALESCE(status,'pending')='pending' AND replaces_id IS NULL))
+     ORDER BY id DESC;", row_course_sql("grade_reweight_requests")),
+    list(uid, gradebook_course(uid)))
+}
+
+reweight_revision_feedback <- function(uid) {
+  review <- db_query(sprintf(
+    "SELECT status, rejection_note FROM grade_reweight_requests
+     WHERE LOWER(user_id)=LOWER(?) AND %s=? AND replaces_id IS NOT NULL ORDER BY id DESC LIMIT 1;",
+    row_course_sql("grade_reweight_requests")), list(uid, gradebook_course(uid)))
+  if (nrow(review) && identical(review$status[1], "rejected")) review$rejection_note[1] %||% "" else ""
+}
+
+reweight_revision_label <- function(from, to, points)
+  sprintf("%s → %s (%d pp)", from, to, points)
+
+validate_reweight_revision <- function(uid, original, from, to, level) {
+  valid_text <- function(x) is.character(x) && length(x) == 1L && !is.na(x) && nzchar(trimws(x))
+  if (!all(vapply(list(from, to, level), valid_text, logical(1))) ||
+      !level %in% c("category", "assignment", "assignment_to_category"))
+    return("Choose a source and destination for the revised move.")
+  if (identical(level, original$level[[1]]) &&
+      identical(tolower(trimws(c(from, to))), tolower(trimws(c(original$from_category, original$to_category)))))
+    return("Choose a different move for this purchase.")
+  weights <- compute_student_grade(uid, omit_reweight = original$id, weights_only = TRUE)
+  from_items <- reweight_item_indices(weights$cats, weights$items, from, level != "category")
+  to_items <- reweight_item_indices(weights$cats, weights$items, to, level == "assignment")
+  if (!length(from_items) || !length(to_items) || length(intersect(from_items, to_items)))
+    return("Choose distinct grade components. An assignment cannot move weight to its own category.")
+  if (sum(weights$items$item_weight[from_items], na.rm = TRUE) + 1e-8 < original$points)
+    return(sprintf("The source needs at least %d percentage points of weight.", original$points))
+  NULL
+}
+
+reweight_revision_request <- function(uid, scope_key, id, from, to, level, setting = class_setting) {
+  response <- function(message, type = "warning") list(message = message, type = type)
+  if (!identical(as.character(setting("spending_enabled", "1")), "1") ||
+      !isTRUE(spend_options_for(scope_key, setting)[["reweight"]]))
+    return(response("Grade Reweight is closed for this class."))
+  id <- if (is.numeric(id) || is.character(id)) suppressWarnings(as.numeric(id)) else NA_real_
+  if (length(id) != 1L || !is.finite(id) || id < 1 || id != floor(id))
+    return(response("Choose a purchase to revise."))
+  connection <- get_con()
+  tryCatch(DBI::dbWithTransaction(connection, {
+    course <- gradebook_course(uid)
+    original <- DBI::dbGetQuery(connection, sprintf(
+      "SELECT id, COALESCE(level,'category') level, from_category, to_category, points, cost, ledger_id,
+              COALESCE(status,'pending') status FROM grade_reweight_requests
+       WHERE id=? AND LOWER(user_id)=LOWER(?) AND %s=? AND ledger_id IS NOT NULL
+         AND (status='approved' OR (COALESCE(status,'pending')='pending' AND replaces_id IS NULL));",
+      row_course_sql("grade_reweight_requests")), params = list(id, uid, course))
+    pending <- rw_pending_request(uid)
+    if (!nrow(original)) {
+      response("That purchase is unavailable. Refresh your reweight requests.")
+    } else if (nrow(pending) && pending$id != id) {
+      response("You already have a grade-reweight request awaiting review.")
+    } else {
+      issue <- validate_reweight_revision(uid, original, from, to, level)
+      if (!is.null(issue)) {
+        response(issue, "error")
+      } else {
+        if (original$status == "pending")
+          DBI::dbExecute(connection, "UPDATE grade_reweight_requests SET status='revision_held' WHERE id=?;",
+                         params = list(id))
+        DBI::dbExecute(connection,
+          "INSERT INTO grade_reweight_requests(user_id,course,from_category,to_category,level,points,cost,replaces_id)
+           VALUES(?,?,?,?,?,?,?,?);",
+          params = list(uid, course, from, to, level, original$points, original$cost, id))
+        response("Revision submitted for instructor approval. Your token balance and current grade weights are unchanged.", "message")
+      }
+    }
+  }), error = function(e) {
+    message("reweight_revision_request: ", conditionMessage(e))
+    response("The revision could not be saved. Refresh and try again.", "error")
+  })
+}
+
+review_reweight_revision <- function(revision, reviewer, reject_note = NULL) {
+  response <- function(message, type = "warning") list(message = message, type = type)
+  connection <- get_con()
+  tryCatch(DBI::dbWithTransaction(connection, {
+    original <- DBI::dbGetQuery(connection, sprintf(
+      "SELECT id, COALESCE(level,'category') level, from_category, to_category, points, ledger_id, status
+         FROM grade_reweight_requests
+        WHERE id=? AND LOWER(user_id)=LOWER(?) AND %s=? AND status IN ('approved','revision_held');",
+      row_course_sql("grade_reweight_requests")),
+      params = list(revision$replaces_id, revision$user_id, gradebook_course(revision$user_id)))
+    issue <- if (!nrow(original)) "The original purchase is no longer available." else
+      if (is.null(reject_note)) validate_reweight_revision(
+        revision$user_id, original, revision$from_category, revision$to_category, revision$level)
+    if (!is.null(issue)) {
+      response(issue)
+    } else {
+      status <- if (is.null(reject_note)) "approved" else "rejected"
+      claimed <- DBI::dbExecute(connection,
+        "UPDATE grade_reweight_requests SET status=?, reviewed_at=CURRENT_TIMESTAMP, reviewed_by=?,
+                rejection_note=?, ledger_id=? WHERE id=? AND COALESCE(status,'pending')='pending';",
+        params = list(status, reviewer, reject_note %||% NA_character_,
+                      if (status == "approved") original$ledger_id else NA_integer_, revision$id))
+      if (claimed != 1L) {
+        response("That request has already been reviewed.")
+      } else if (status == "approved") {
+        DBI::dbExecute(connection, "UPDATE grade_reweight_requests SET status='superseded' WHERE id=?;",
+                       params = list(original$id))
+        response("Revision approved. The original purchase now pays for the revised move.", "message")
+      } else {
+        if (original$status == "revision_held")
+          DBI::dbExecute(connection, "UPDATE grade_reweight_requests SET status='pending' WHERE id=?;",
+                         params = list(original$id))
+        response("Revision rejected. The original purchase is still on record.", "message")
+      }
+    }
+  }), error = function(e) {
+    message("review_reweight_revision: ", conditionMessage(e))
+    response("The review could not be saved. Refresh and try again.", "error")
+  })
 }
 
 # ── Assignment extensions: buying, refunding, and what a student holds ───────
@@ -9048,6 +9178,9 @@ server <- function(input, output, session) {
       max_pts <- get_rw_max_points()
       remaining_pts <- rw_remaining_points(rv$user_id)
       pending_rw <- rw_pending_request(rv$user_id)
+      purchases <- reweight_revision_choices(rv$user_id)
+      feedback <- reweight_revision_feedback(rv$user_id)
+      if (nrow(pending_rw)) purchases <- purchases[purchases$id == pending_rw$id, , drop = FALSE]
       div(class = "spend-form-box",
         tags$h6(style = "color:#951829;font-weight:700;", "⚖️ Grade Reweight"),
         tags$p(style = "font-size:.84rem;color:#555;",
@@ -9055,7 +9188,8 @@ server <- function(input, output, session) {
                        max_pts, remaining_pts, if (remaining_pts == 1L) "" else "s")),
         if (nrow(pending_rw)) {
           div(class = "alert alert-info", style = "margin:0;",
-              sprintf("You already have a %d-point reweight request awaiting instructor review. You cannot submit another request until it is reviewed.", as.integer(pending_rw$points[1])))
+              sprintf("Your %d-point %s is awaiting instructor review.",
+                      pending_rw$points[1], if (is.na(pending_rw$replaces_id[1])) "reweight request" else "revision"))
         } else if (remaining_pts < 1L) {
           div(class = "alert alert-info", style = "margin:0;",
               "You have used your full grade-reweight allowance.")
@@ -9071,8 +9205,20 @@ server <- function(input, output, session) {
           uiOutput("rw_grade_preview"),
           actionButton("submit_reweight", "Submit", class = "btn btn-warning")
         ),
+        if (nzchar(feedback)) tags$p(class = "text-warning", "Revision declined.", feedback),
+        if (nrow(purchases)) tags$details(
+          tags$summary("Revise a purchase"),
+          tags$p("Choose a new move for the same percentage points. It uses the tokens you already paid and takes effect after your instructor approves."),
+          selectInput("rw_revision_id", "Purchase to revise", choices = setNames(
+            purchases$id, reweight_revision_label(purchases$from_category, purchases$to_category, purchases$points))),
+          selectInput("rw_revision_level", "Move weight between", choices = c(
+            "Categories" = "category", "Individual assignments" = "assignment",
+            "An assignment and a different category" = "assignment_to_category")),
+          uiOutput("rw_revision_selectors"),
+          actionButton("submit_reweight_revision", "Request revision", class = "btn btn-warning")
+        ),
         tags$p(style = "font-size:.8rem;color:#888;margin-top:.4rem;",
-               "The total includes pending and approved requests, across categories and individual assignments. Your instructor will review and apply approved requests.")
+               "The total includes pending and approved purchases. Your instructor applies approved requests.")
       )
 
     } else if (mode == "flex_question") {
@@ -9221,6 +9367,17 @@ server <- function(input, output, session) {
         column(5, selectInput("rw_to",   "Move weight to:",   choices = cats))
       )
     }
+  })
+
+  output$rw_revision_selectors <- renderUI({
+    req(rv$authed, identical(rv$spend_mode, "reweight"))
+    level <- input$rw_revision_level %||% "category"
+    cats <- parse_grade_categories()$name
+    items <- get_all_gradebook_items()
+    fluidRow(
+      column(6, selectInput("rw_revision_from", "Move weight from", choices = if (level == "category") cats else items)),
+      column(6, selectInput("rw_revision_to", "Move weight to", choices = if (level == "assignment") items else cats))
+    )
   })
 
   output$rw_cost_preview <- renderUI({
@@ -9583,6 +9740,14 @@ server <- function(input, output, session) {
     if (rv$is_demo) { showNotification("Demo mode.", type = "warning"); return() }
     outcome <- reweight_checkout(rv$user_id, rv$name, current_scope_key(), input$rw_from, input$rw_to,
                                  input$rw_level, input$rw_points, setting = get_scoped_setting)
+    showNotification(outcome$message, type = outcome$type)
+    if (identical(outcome$type, "message")) rv$spend_mode <- NULL
+  })
+
+  observeEvent(input$submit_reweight_revision, {
+    req(rv$authed, rv$user_id, !rv$is_demo, !rv$impersonating)
+    outcome <- reweight_revision_request(rv$user_id, current_scope_key(), input$rw_revision_id,
+      input$rw_revision_from, input$rw_revision_to, input$rw_revision_level, setting = get_scoped_setting)
     showNotification(outcome$message, type = outcome$type)
     if (identical(outcome$type, "message")) rv$spend_mode <- NULL
   })
@@ -16408,11 +16573,13 @@ server <- function(input, output, session) {
                   rw_rows <- tryCatch(db_query(sprintf(
                     "SELECT r.id, u.display_name, COALESCE(r.level,'category') AS level,
                             r.from_category, r.to_category,
-                            r.points, r.cost, r.status, r.created_at, r.rejection_note
+                            r.points, r.cost, COALESCE(r.status,'pending') status, r.created_at, r.rejection_note,
+                            r.replaces_id, original.from_category AS original_from, original.to_category AS original_to
                      FROM grade_reweight_requests r
                      LEFT JOIN users u ON u.user_id=r.user_id
+                     LEFT JOIN grade_reweight_requests original ON original.id=r.replaces_id
                      WHERE %s=?
-                     ORDER BY r.created_at DESC LIMIT 50;", row_course_sql("r")), list(gradebook_course())),
+                     ORDER BY (COALESCE(r.status,'pending')='pending') DESC, r.created_at DESC, r.id DESC LIMIT 50;", row_course_sql("r")), list(gradebook_course())),
                     error = function(e) data.frame())
                   if (nrow(rw_rows)) {
                     tags$details(style = "margin-top:.4rem;",
@@ -16426,17 +16593,24 @@ server <- function(input, output, session) {
                           )),
                           tags$tbody(lapply(seq_len(nrow(rw_rows)), function(i) {
                             r <- rw_rows[i, ]
-                            lv <- r$level %||% "category"
+                            revision <- !is.na(r$replaces_id)
+                            reject_prompt <- if (revision) "Reject this revision and keep the original purchase?" else
+                              sprintf("Reject this request and return %g tokens to the student?", as.numeric(r$cost))
                             tags$tr(
                               tags$td(r$display_name %||% ""),
                               tags$td(style="color:#888;font-size:.82em;",
-                                      if (identical(lv,"assignment")) "Assignment" else "Category"),
+                                      switch(r$level, assignment = "Assignment",
+                                             assignment_to_category = "Assignment to category", "Category")),
                               tags$td(r$from_category %||% ""),
                               tags$td(r$to_category %||% ""),
                               tags$td(r$points %||% ""),
-                              tags$td(r$cost %||% ""),
+                              tags$td(if (revision) "Already paid" else r$cost),
                               tags$td(style = if (identical(r$status, "pending")) "color:#856404;" else "color:#1a6e3c;",
-                                      tagList(r$status %||% "", if (nzchar(as.character(r$rejection_note %||% ""))) tags$div(style="font-size:.78em;color:#555;", r$rejection_note))),
+                                      switch(r$status, revision_held = "Awaiting revision review", r$status),
+                                      if (revision) tags$div(style="font-size:.78em;", paste("Revision of",
+                                        reweight_revision_label(r$original_from, r$original_to, r$points))),
+                                      if (!is.na(r$rejection_note) && nzchar(r$rejection_note))
+                                        tags$div(style="font-size:.78em;color:#555;", r$rejection_note)),
                               tags$td(style = "color:#888;font-size:.82em;",
                                       tryCatch(format(as.POSIXct(r$created_at), "%b %d"), error=function(e)"")),
                               tags$td(
@@ -16446,8 +16620,8 @@ server <- function(input, output, session) {
                                       onclick=sprintf("if(confirm('Approve this grade adjustment request?')) Shiny.setInputValue('approve_grade_reweight_request',%d,{priority:'event'});", as.integer(r$id)),
                                       "Approve"),
                                     tags$button(class="btn btn-xs btn-outline-warning", style="padding:.1rem .35rem;font-size:.72rem;",
-                                      onclick=sprintf("var note=prompt('Why are you rejecting this request? This note will be shown to the student.'); if(note && note.trim() && confirm('Reject this request and return %g tokens to the student?')) Shiny.setInputValue('reject_grade_reweight_request',{id:%d,note:note.trim()},{priority:'event'});", as.numeric(r$cost %||% 0), as.integer(r$id)),
-                                      "Reject + refund")
+                                      onclick=sprintf("var note=prompt('Why are you rejecting this request?'); if(note && note.trim() && confirm('%s')) Shiny.setInputValue('reject_grade_reweight_request',{id:%d,note:note.trim()},{priority:'event'});", reject_prompt, as.integer(r$id)),
+                                      if (revision) "Reject revision" else "Reject + refund")
                                   )
                                 else tags$span(style="color:#888;font-size:.78rem;", "Reviewed")
                               )
@@ -17239,7 +17413,7 @@ server <- function(input, output, session) {
       rows <- tryCatch(db_query(sprintf(
         "SELECT r.user_id AS export_uid,r.id,u.display_name AS student,u.course,u.section,
                 COALESCE(r.level,'category') AS level,r.from_category,r.to_category,
-                r.points,r.cost,r.status,r.created_at
+                r.points,r.cost,r.status,r.created_at,r.replaces_id
          FROM grade_reweight_requests r
          LEFT JOIN users u ON u.user_id=r.user_id
          WHERE %s=?
@@ -18596,19 +18770,38 @@ server <- function(input, output, session) {
     showNotification(sprintf("Deleted %d raw grade row%s for: %s.", deleted, if (deleted == 1L) "" else "s", paste(items, collapse=", ")), type="message", duration=8)
   }, ignoreNULL=TRUE)
 
+  pending_reweight_for_review <- function(id) {
+    course <- gradebook_course()
+    rows <- db_query(sprintf(
+      "SELECT r.*, u.section FROM grade_reweight_requests r
+       LEFT JOIN users u ON LOWER(u.user_id)=LOWER(r.user_id)
+       WHERE r.id=? AND %s=? AND COALESCE(r.status,'pending')='pending';", row_course_sql("r")),
+      list(id, course))
+    if (!is_super_admin() && nrow(rows))
+      rows <- rows[norm_key(rows$section) %in% norm_key(admin_allowed_sections(course)), , drop = FALSE]
+    rows
+  }
+
   observeEvent(input$approve_grade_reweight_request, {
     req(rv$is_admin, !rv$impersonating)
     rid <- suppressWarnings(as.integer(input$approve_grade_reweight_request %||% 0L))
-    if (is.na(rid) || rid <= 0L) return()
-    row <- tryCatch(db_query("SELECT id,status FROM grade_reweight_requests WHERE id=? LIMIT 1;", list(rid)), error=function(e)data.frame())
-    if (!nrow(row) || !identical(as.character(row$status[1] %||% "pending"), "pending")) {
+    if (length(rid) != 1L || is.na(rid) || rid <= 0L) return()
+    row <- pending_reweight_for_review(rid)
+    if (!nrow(row)) {
       showNotification("That request has already been reviewed.", type="warning")
       return()
     }
-    db_exec("UPDATE grade_reweight_requests SET status='approved', reviewed_at=CURRENT_TIMESTAMP, reviewed_by=? WHERE id=? AND COALESCE(status,'pending')='pending';",
-            list(rv$user_id %||% rv$name %||% "admin", rid))
-    rv$gradebook_ver <- rv$gradebook_ver + 1L
-    showNotification("Grade adjustment request approved.", type="message")
+    reviewer <- rv$user_id %||% rv$name %||% "admin"
+    if (!is.na(row$replaces_id)) {
+      outcome <- review_reweight_revision(row, reviewer)
+    } else {
+      changed <- db_exec("UPDATE grade_reweight_requests SET status='approved', reviewed_at=CURRENT_TIMESTAMP, reviewed_by=? WHERE id=? AND COALESCE(status,'pending')='pending';",
+                         list(reviewer, rid))
+      outcome <- if (changed == 1L) list(message="Grade adjustment request approved.", type="message") else
+        list(message="The request could not be approved. Refresh and try again.", type="warning")
+    }
+    if (outcome$type == "message") rv$gradebook_ver <- rv$gradebook_ver + 1L
+    showNotification(outcome$message, type=outcome$type)
   }, ignoreNULL=TRUE)
 
   observeEvent(input$reject_grade_reweight_request, {
@@ -18618,9 +18811,15 @@ server <- function(input, output, session) {
     note <- trimws(as.character(if (is.list(event)) event$note %||% "" else ""))
     if (is.na(rid) || rid <= 0L) return()
     if (!nzchar(note)) { showNotification("Enter a rejection note before refunding this request.", type="error"); return() }
-    row <- tryCatch(db_query("SELECT id,user_id,cost,status FROM grade_reweight_requests WHERE id=? LIMIT 1;", list(rid)), error=function(e)data.frame())
-    if (!nrow(row) || !identical(as.character(row$status[1] %||% "pending"), "pending")) {
+    row <- pending_reweight_for_review(rid)
+    if (!nrow(row)) {
       showNotification("That request has already been reviewed.", type="warning")
+      return()
+    }
+    if (!is.na(row$replaces_id)) {
+      outcome <- review_reweight_revision(row, rv$user_id %||% rv$name %||% "admin", note)
+      if (outcome$type == "message") rv$gradebook_ver <- rv$gradebook_ver + 1L
+      showNotification(outcome$message, type=outcome$type)
       return()
     }
     claimed <- db_exec("UPDATE grade_reweight_requests SET status='rejected', reviewed_at=CURRENT_TIMESTAMP, reviewed_by=?, rejection_note=? WHERE id=? AND COALESCE(status,'pending')='pending';",
@@ -18752,7 +18951,7 @@ server <- function(input, output, session) {
       rename_in("gradebook_exam_drops", "assignment_name", filter = by_course, args = course_args)
       rename_in("gradebook_exam_drops", "transfer_to", filter = by_course, args = course_args)
       by_request <- if (nzchar(gb_course)) paste0(" AND ", row_course_sql("grade_reweight_requests"), "=?") else ""
-      rename_in("grade_reweight_requests", "from_category", " AND COALESCE(level,'category')='assignment'", by_request, course_args)
+      rename_in("grade_reweight_requests", "from_category", " AND level IN ('assignment','assignment_to_category')", by_request, course_args)
       rename_in("grade_reweight_requests", "to_category", " AND COALESCE(level,'category')='assignment'", by_request, course_args)
     }
     # Keep the open category and all sibling inputs in place for rapid subitem editing.

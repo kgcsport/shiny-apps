@@ -380,7 +380,18 @@ stopifnot(filed$status == 200L, identical(filed$json$message, "Request submitted
           requests() == 1L, hub$token_balance_in_course("ben@test.edu", "econ 101") == 2)
 # Switched off for the class: no form and no request.
 run("UPDATE grade_reweight_requests SET status='approved' WHERE user_id='ben@test.edu';")
+revision_id <- get("/api/prices", "ben@test.edu")$json$reweight_form$purchases[[1]]$id
+revision <- list(id = revision_id, from = "Final", to = "Problem Sets", level = "assignment_to_category")
+stopifnot(post("/api/reweight-revision", revision)$status == 401L,
+          post("/api/reweight-revision", revision, "ana@test.edu")$status == 409L)
+revision_result <- post("/api/reweight-revision", revision, "ben@test.edu")
+stopifnot(revision_result$status == 200L, revision_result$json$prices$on_hand == 2,
+          isTRUE(revision_result$json$prices$reweight_form$pending_revision),
+          revision_result$json$prices$reweight_form$remaining == 4L,
+          post("/api/reweight-revision", revision, "ben@test.edu")$status == 409L)
 hub$set_setting("reweight_spending_enabled", "0")
+stopifnot(post("/api/reweight-revision", revision, "ben@test.edu")$status == 409L)
+run("DELETE FROM grade_reweight_requests WHERE replaces_id IS NOT NULL;")
 off <- post("/api/reweight", ask(1, cost = 3), "ben@test.edu")
 stopifnot(is.null(get("/api/prices", "ben@test.edu")$json$reweight_form), off$status == 409L,
           identical(off$json$message, "Grade Reweight is not offered in this class."), requests() == 1L)
