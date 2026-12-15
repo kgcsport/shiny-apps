@@ -3299,6 +3299,15 @@ reweight_item_indices <- function(cats, items, name, assignment) {
   integer(0)
 }
 
+move_grade_weight <- function(weights, from, to, points) {
+  from_total <- sum(weights[from], na.rm = TRUE)
+  weights[from] <- weights[from] * ((from_total - points) / from_total)
+  to_total <- sum(weights[to], na.rm = TRUE)
+  weights[to] <- if (is.finite(to_total) && to_total > 0)
+    weights[to] + points * weights[to] / to_total else points / length(to)
+  weights
+}
+
 apply_grade_reweight_requests <- function(cats, all_items, requests = data.frame()) {
   if (!nrow(cats) || !nrow(all_items) || !nrow(requests))
     return(list(cats = cats, items = all_items))
@@ -3318,15 +3327,7 @@ apply_grade_reweight_requests <- function(cats, all_items, requests = data.frame
     from_total <- sum(all_items$item_weight[from_items], na.rm = TRUE)
     moved <- min(points, max(0, from_total))
     if (!is.finite(moved) || moved <= 0) next
-    all_items$item_weight[from_items] <-
-      all_items$item_weight[from_items] * ((from_total - moved) / from_total)
-    to_total <- sum(all_items$item_weight[to_items], na.rm = TRUE)
-    if (is.finite(to_total) && to_total > 0) {
-      all_items$item_weight[to_items] <-
-        all_items$item_weight[to_items] + moved * all_items$item_weight[to_items] / to_total
-    } else {
-      all_items$item_weight[to_items] <- moved / length(to_items)
-    }
+    all_items$item_weight <- move_grade_weight(all_items$item_weight, from_items, to_items, moved)
   }
 
   # Item-level requests can move weight across categories, so the effective
@@ -3370,6 +3371,33 @@ gross_participation_tokens <- function(uid) {
 participation_grade_pct <- function(earned, target) {
   if (!is.finite(target) || target <= 0) return(NA_real_)
   min(100, 100 * earned / target)
+}
+
+apply_gradebook_exam_drops <- function(all_items, exam_drops) {
+  # A documented individual exam drop removes only that item and transfers its
+  # configured weight to the selected final item. The original grade remains stored.
+  if (nrow(exam_drops) && nrow(all_items)) {
+    item_key <- function(x) tolower(trimws(as.character(x %||% "")))
+    for (k in seq_len(nrow(exam_drops))) {
+      from_idx <- which(item_key(all_items$item_name) == item_key(exam_drops$assignment_name[k]))
+      to_idx <- which(item_key(all_items$item_name) == item_key(exam_drops$transfer_to[k]))
+      if (length(from_idx) != 1L || length(to_idx) != 1L || from_idx == to_idx) next
+      moved_weight <- as.numeric(all_items$item_weight[from_idx] %||% 0)
+      all_items$grade_pct[from_idx] <- NA_real_
+      all_items$score[from_idx] <- NA_real_
+      all_items$max_score[from_idx] <- NA_real_
+      all_items$item_weight[to_idx] <- as.numeric(all_items$item_weight[to_idx] %||% 0) + moved_weight
+    }
+  }
+
+  all_items
+}
+
+gradebook_counted_items <- function(scores, drop_lowest) {
+  graded <- which(!is.na(scores))
+  if (isTRUE(as.integer(drop_lowest %||% 0L) == 1L) && length(graded) > 1L)
+    graded <- graded[-which.min(scores[graded])]
+  graded
 }
 
 compute_student_grade <- function(uid, exclude_assignments = character(0),
@@ -3443,32 +3471,13 @@ compute_student_grade <- function(uid, exclude_assignments = character(0),
   cats <- adjusted$cats
   all_items <- adjusted$items
 
-  if (weights_only) return(adjusted)
+  if (weights_only) return(c(adjusted, list(exam_drops = exam_drops)))
 
-  # A documented individual exam drop removes only that item and transfers its
-  # configured weight to the selected final item. The original grade remains stored.
-  if (nrow(exam_drops) && nrow(all_items)) {
-    item_key <- function(x) tolower(trimws(as.character(x %||% "")))
-    for (k in seq_len(nrow(exam_drops))) {
-      from_idx <- which(item_key(all_items$item_name) == item_key(exam_drops$assignment_name[k]))
-      to_idx <- which(item_key(all_items$item_name) == item_key(exam_drops$transfer_to[k]))
-      if (length(from_idx) != 1L || length(to_idx) != 1L || from_idx == to_idx) next
-      moved_weight <- as.numeric(all_items$item_weight[from_idx] %||% 0)
-      all_items$grade_pct[from_idx] <- NA_real_
-      all_items$score[from_idx] <- NA_real_
-      all_items$max_score[from_idx] <- NA_real_
-      all_items$item_weight[to_idx] <- as.numeric(all_items$item_weight[to_idx] %||% 0) + moved_weight
-    }
-  }
-
+  all_items <- apply_gradebook_exam_drops(all_items, exam_drops)
   cat_summary <- do.call(rbind, lapply(seq_len(nrow(cats)), function(i) {
     r      <- cats[i, ]
     items  <- all_items[all_items$cat_idx == i, , drop=FALSE]
-    graded <- items[!is.na(items$grade_pct), , drop=FALSE]
-    drop_lowest <- isTRUE(as.integer(r$drop_lowest %||% 0L) == 1L)
-    if (drop_lowest && nrow(graded) > 1L) {
-      graded <- graded[-which.min(graded$grade_pct), , drop=FALSE]
-    }
+    graded <- items[gradebook_counted_items(items$grade_pct, r$drop_lowest), , drop = FALSE]
     cat_wt <- sum(graded$item_weight, na.rm = TRUE)
     cat_avg <- if (nrow(graded) && cat_wt > 0)
       sum(graded$grade_pct * graded$item_weight, na.rm = TRUE) / cat_wt
@@ -4649,7 +4658,7 @@ reweight_checkout <- function(uid, dname, scope_key, from, to, level, points, se
 # continues to apply if approved, or waits for review if it was still pending.
 reweight_revision_choices <- function(uid) {
   db_query(sprintf(
-    "SELECT id, from_category, to_category, points, status FROM grade_reweight_requests
+    "SELECT id, from_category, to_category, points, status, COALESCE(level,'category') level FROM grade_reweight_requests
      WHERE LOWER(user_id)=LOWER(?) AND %s=? AND ledger_id IS NOT NULL
        AND (status='approved' OR (COALESCE(status,'pending')='pending' AND replaces_id IS NULL))
      ORDER BY id DESC;", row_course_sql("grade_reweight_requests")),
@@ -4685,7 +4694,95 @@ validate_reweight_revision <- function(uid, original, from, to, level) {
   NULL
 }
 
-reweight_revision_request <- function(uid, scope_key, id, from, to, level, setting = class_setting, submitted_by = uid) {
+# Optimize one existing purchase. Evaluate the same legal moves and use the
+# gradebook's exam transfers and drop-lowest rules. Never derive a suggestion
+# from a score that the student has not revealed.
+best_reweight_revision <- function(uid, scope_key, setting = class_setting, approved_only = FALSE) {
+  if (!identical(as.character(setting("spending_enabled", "1")), "1") ||
+      !isTRUE(spend_options_for(scope_key, setting)[["reweight"]]))
+    return(list(message = "Grade Reweight is closed for this class."))
+  purchases <- reweight_revision_choices(uid)
+  pending <- rw_pending_request(uid)
+  if (nrow(pending)) {
+    if (approved_only || !is.na(pending$replaces_id[1]))
+      return(list(message = "There is already a request awaiting review."))
+    purchases <- purchases[purchases$id == pending$id, , drop = FALSE]
+  }
+  if (!nrow(purchases)) return(list(message = "There is no paid reweight to optimize."))
+  current <- compute_student_grade(uid)
+  hidden <- DBI::dbGetQuery(get_con(),
+    "SELECT DISTINCT ai.gradebook_item FROM assessment_grade_imports ai
+     JOIN assessment_grade_values av ON av.import_id=ai.id
+     WHERE LOWER(av.user_id)=LOWER(?) AND COALESCE(ai.require_reveal,0)=1
+       AND NOT EXISTS (SELECT 1 FROM assessment_grade_reveals ar
+                       WHERE ar.import_id=ai.id AND LOWER(ar.user_id)=LOWER(av.user_id));", params = list(uid))
+  if (any(norm_key(hidden$gradebook_item) %in% norm_key(current$items$item_name)))
+    return(list(message = "Reveal your posted assessment grades before optimizing."))
+  if (!is.finite(current$overall))
+    return(list(message = "There are no scored grade components to optimize."))
+  best <- NULL
+  best_score <- current$overall
+  for (i in seq_len(nrow(purchases))) {
+    purchase <- purchases[i, ]
+    base <- compute_student_grade(uid, omit_reweight = purchase$id, weights_only = TRUE)
+    cats <- base$cats
+    items <- base$items
+    weights <- items$item_weight
+    scored <- apply_gradebook_exam_drops(items, base$exam_drops)
+    score <- function(w) {
+      transfer <- items
+      transfer$item_weight <- w
+      w <- apply_gradebook_exam_drops(transfer, base$exam_drops)$item_weight[counted]
+      total <- sum(w)
+      if (total > 0) sum(w * scored$grade_pct[counted]) / total else NA_real_
+    }
+    counted <- unlist(lapply(seq_len(nrow(cats)), function(cat) {
+      indices <- which(scored$cat_idx == cat)
+      indices[gradebook_counted_items(scored$grade_pct[indices], cats$drop_lowest[cat])]
+    }), use.names = FALSE)
+    # Dropped exams are allowed to carry weight to a scored exam. Unposted
+    # assignments cannot serve as either endpoint of an optimized move.
+    eligible <- is.finite(items$grade_pct)
+    groups <- function(names, assignment) {
+      setNames(lapply(names, function(name) {
+        ix <- reweight_item_indices(cats, items, name, assignment)
+        if (length(ix) && all(eligible[ix])) ix else integer(0)
+      }), names)
+    }
+    assignments <- groups(unique(items$item_name), TRUE)
+    categories <- groups(unique(cats$name), FALSE)
+    for (level in c("category", "assignment", "assignment_to_category")) {
+      sources <- if (level == "category") categories else assignments
+      targets <- if (level == "assignment") assignments else categories
+      for (from in names(sources)) {
+        ix <- sources[[from]]
+        if (!length(ix) || sum(weights[ix]) + 1e-8 < purchase$points) next
+        for (to in names(targets)) {
+          jx <- targets[[to]]
+          if (!length(jx) || length(intersect(ix, jx))) next
+          if (level == purchase$level && identical(norm_key(c(from, to)),
+              norm_key(c(purchase$from_category, purchase$to_category)))) next
+          projected <- score(move_grade_weight(weights, ix, jx, min(purchase$points, sum(weights[ix]))))
+          if (!is.finite(projected) || projected <= best_score + 1e-8) next
+          best_score <- projected
+          best <- list(id = purchase$id, from = from, to = to, level = level, points = purchase$points,
+                       current = current$overall, projected = projected)
+        }
+      }
+    }
+  }
+  # A pending original may already provide the same or a larger improvement.
+  if (!is.null(best) && nrow(pending)) {
+    original <- purchases[purchases$id == pending$id, , drop = FALSE]
+    draft <- data.frame(id = NA_integer_, level = original$level, from_category = original$from_category,
+                        to_category = original$to_category, points = original$points)
+    suggested <- compute_student_grade(uid, preview_reweight = draft)$overall
+    if (is.finite(suggested) && suggested >= best$projected - 1e-8) best <- NULL
+  }
+  if (is.null(best)) list(message = "No eligible revision would improve the course grade.") else list(plan = best)
+}
+
+reweight_revision_request <- function(uid, scope_key, id, from, to, level, setting = class_setting, submitted_by = uid, approved_plan = NULL, require_optimal = FALSE) {
   response <- function(message, type = "warning") list(message = message, type = type)
   if (!identical(as.character(setting("spending_enabled", "1")), "1") ||
       !isTRUE(spend_options_for(scope_key, setting)[["reweight"]]))
@@ -4703,7 +4800,17 @@ reweight_revision_request <- function(uid, scope_key, id, from, to, level, setti
          AND (status='approved' OR (COALESCE(status,'pending')='pending' AND replaces_id IS NULL));",
       row_course_sql("grade_reweight_requests")), params = list(id, uid, course))
     pending <- rw_pending_request(uid)
-    if (!nrow(original)) {
+    approved <- !is.null(approved_plan)
+    still_current <- TRUE
+    if (approved || require_optimal) {
+      updated <- best_reweight_revision(uid, scope_key, setting, approved_only = approved)$plan
+      still_current <- if (approved) isTRUE(all.equal(approved_plan, updated, tolerance = 1e-10)) else
+        !is.null(updated) && updated$id == id && identical(updated$from, from) &&
+          identical(updated$to, to) && identical(updated$level, level)
+    }
+    if (!still_current) {
+      response("The suggested move changed. Run the optimizer again.")
+    } else if (!nrow(original)) {
       response("That purchase is unavailable. Refresh your reweight requests.")
     } else if (nrow(pending) && pending$id != id) {
       response("You already have a grade-reweight request awaiting review.")
@@ -4716,10 +4823,19 @@ reweight_revision_request <- function(uid, scope_key, id, from, to, level, setti
           DBI::dbExecute(connection, "UPDATE grade_reweight_requests SET status='revision_held' WHERE id=?;",
                          params = list(id))
         DBI::dbExecute(connection,
-          "INSERT INTO grade_reweight_requests(user_id,course,from_category,to_category,level,points,cost,replaces_id,submitted_by)
-           VALUES(?,?,?,?,?,?,?,?,?);",
-          params = list(uid, course, from, to, level, original$points, original$cost, id, submitted_by))
-        response("Revision submitted for instructor approval. Your token balance and current grade weights are unchanged.", "message")
+          "INSERT INTO grade_reweight_requests(user_id,course,from_category,to_category,level,points,cost,replaces_id,
+             submitted_by,status,ledger_id,reviewed_by,reviewed_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,CASE WHEN ?='approved' THEN CURRENT_TIMESTAMP END);",
+          params = list(uid, course, from, to, level, original$points, original$cost, id, submitted_by,
+            if (approved) "approved" else "pending", if (approved) original$ledger_id else NA_integer_,
+            if (approved) submitted_by else NA_character_, if (approved) "approved" else "pending"))
+        if (approved) {
+          DBI::dbExecute(connection, "UPDATE grade_reweight_requests SET status='superseded' WHERE id=?;",
+                         params = list(original$id))
+          response("Optimized revision applied.", "message")
+        } else {
+          response("Revision submitted for instructor approval. Your token balance and current grade weights are unchanged.", "message")
+        }
       }
     }
   }), error = function(e) {
@@ -9190,7 +9306,8 @@ server <- function(input, output, session) {
                        max_pts, remaining_pts, if (remaining_pts == 1L) "" else "s")),
         if (nrow(purchases)) {
           div(style = "margin:.5rem 0;",
-            actionButton("open_reweight_revision", "Revise", class = "btn btn-primary"))
+            actionButton("open_reweight_revision", "Revise", class = "btn btn-primary"),
+            actionButton("optimize_reweight", "Optimize reweighting", class = "btn btn-outline-primary"))
         },
         if (nrow(pending_rw)) {
           div(class = "alert alert-info", role = "status", style = "margin:0;",
@@ -9410,6 +9527,42 @@ server <- function(input, output, session) {
       footer = tagList(modalButton("Cancel"), actionButton("submit_reweight_revision",
         if (isTRUE(rv$impersonating)) "Submit for student" else "Submit for approval", class = "btn btn-primary"))
     ))
+  })
+
+  optimized_reweight <- reactiveVal(NULL)
+
+  observeEvent(input$optimize_reweight, {
+    req(rv$authed, rv$user_id, may_submit_reweight_revision())
+    result <- best_reweight_revision(rv$user_id, current_scope_key(), get_scoped_setting)
+    plan <- result$plan
+    optimized_reweight(NULL)
+    if (is.null(plan)) {
+      showNotification(result$message, type = "message")
+      return()
+    }
+    optimized_reweight(list(uid = rv$user_id, course = gradebook_course(rv$user_id), plan = plan))
+    showModal(modalDialog(title = "Optimize reweighting",
+      tags$p(reweight_revision_label(plan$from, plan$to, plan$points)),
+      tags$p(sprintf("Course grade with posted scores: %.2f%% → %.2f%%.", plan$current, plan$projected)),
+      tags$p("This uses points you already paid for. The revision takes effect after instructor approval."),
+      footer = tagList(modalButton("Cancel"), actionButton("submit_optimized_reweight",
+        if (isTRUE(rv$impersonating)) "Submit for student" else "Submit for approval", class = "btn btn-primary"))))
+  })
+
+  observeEvent(input$submit_optimized_reweight, {
+    req(rv$authed, rv$user_id, may_submit_reweight_revision())
+    saved <- optimized_reweight()
+    req(saved, identical(saved$uid, rv$user_id), identical(saved$course, gradebook_course(rv$user_id)))
+    plan <- saved$plan
+    outcome <- reweight_revision_request(rv$user_id, current_scope_key(), plan$id, plan$from, plan$to, plan$level,
+      setting = get_scoped_setting, submitted_by = if (isTRUE(rv$impersonating)) rv$orig_state$user_id else rv$user_id,
+      require_optimal = TRUE)
+    if (outcome$type == "message") {
+      optimized_reweight(NULL)
+      removeModal()
+      rv$reweight_ver <- rv$reweight_ver + 1L
+    }
+    showNotification(outcome$message, type = outcome$type)
   })
 
   output$rw_revision_selectors <- renderUI({
@@ -16160,6 +16313,7 @@ server <- function(input, output, session) {
       tagList(
         tags$h6(style = "font-weight:700;color:#951829;margin-top:.5rem;", "Grades & Gradebook"),
         uiOutput("rw_gradebook_requests_panel"),
+        actionButton("preview_bulk_reweight", "Optimize reweighting in bulk", class = "btn btn-outline-primary"),
         tags$h6(style="font-weight:700;margin-top:.8rem;", "Cloudflare problem-set sync"),
         fluidRow(
           column(7, selectInput("sync_cloudflare_assignment", "Assignment:", choices=sync_choices, selected="__all__")),
@@ -17075,6 +17229,103 @@ server <- function(input, output, session) {
   }
   output$rw_requests_panel <- renderUI(reweight_review_ui())
   output$rw_gradebook_requests_panel <- renderUI(reweight_review_ui())
+
+  bulk_reweight_preview <- reactiveVal(NULL)
+  bulk_reweight_students <- function(course, sections) {
+    rows <- db_query(sprintf(
+      "SELECT DISTINCT r.user_id, u.display_name, u.section FROM grade_reweight_requests r
+       JOIN users u ON LOWER(u.user_id)=LOWER(r.user_id)
+       WHERE %s=? AND r.status='approved' AND r.ledger_id IS NOT NULL
+         AND COALESCE(u.active,1)=1 AND COALESCE(u.is_demo,0)=0 AND COALESCE(u.is_admin,0)=0
+         AND LOWER(TRIM(u.course))=?
+       ORDER BY u.section, u.display_name, r.user_id;", row_course_sql("r")), list(course, course))
+    rows[norm_key(rows$section) %in% norm_key(sections) & reweight_sections_allowed(course, rows$section), , drop = FALSE]
+  }
+
+  with_reweight_student_scope <- function(course, section, run) {
+    mapped <- db_query("SELECT scope_key FROM section_scope_memberships WHERE course_key=? AND section_key=?;",
+                       list(course, norm_key(section)))
+    scope <- if (nrow(mapped)) mapped$scope_key[1] else section_scope_key(course, section)
+    with_setting_context(list(course = course, sections = norm_key(section), scope = scope, level = "auto"), run(scope))
+  }
+
+  observeEvent(input$preview_bulk_reweight, {
+    req(rv$authed, rv$is_admin, !rv$impersonating)
+    course <- gradebook_course()
+    sections <- sort(norm_key(scoped_sections()))
+    req(nzchar(course), length(sections))
+    bulk_reweight_preview(NULL)
+    students <- bulk_reweight_students(course, sections)
+    plans <- withProgress(message = "Checking paid reweights", {
+      lapply(seq_len(nrow(students)), function(i) {
+        student <- students[i, ]
+        incProgress(1 / nrow(students))
+        result <- with_reweight_student_scope(course, student$section, function(scope)
+          best_reweight_revision(student$user_id, scope, approved_only = TRUE))
+        result$plan
+      })
+    })
+    candidates <- students[!vapply(plans, is.null, logical(1)), , drop = FALSE]
+    plans <- stats::setNames(Filter(Negate(is.null), plans), candidates$user_id)
+    if (!length(plans)) {
+      showNotification("No eligible paid reweights in the selected sections could be improved.", type = "message")
+      return()
+    }
+    bulk_reweight_preview(list(course = course, sections = sections, plans = plans))
+    labels <- vapply(seq_along(plans), function(i) {
+      plan <- plans[[i]]
+      sprintf("%s · %s · %.2f%% → %.2f%%", candidates$display_name[i],
+              reweight_revision_label(plan$from, plan$to, plan$points), plan$current, plan$projected)
+    }, character(1))
+    showModal(modalDialog(title = "Bulk reweight preview", size = "l",
+      tags$p(sprintf("%s · Sections %s", scoped_course(), paste(sections, collapse = ", "))),
+      tags$p("Apply one revision per selected student. Each revision uses an approved purchase and keeps its original token cost."),
+      if (nrow(students) > length(plans))
+        tags$p(sprintf("%d students with paid reweights had no eligible improvement. Pending requests and unrevealed grades are skipped.",
+                       nrow(students) - length(plans))),
+      checkboxGroupInput("bulk_reweight_selected", "Apply to", choices = stats::setNames(names(plans), labels),
+                         selected = names(plans)),
+      footer = tagList(modalButton("Cancel"), actionButton("apply_bulk_reweight", "Apply selected revisions", class = "btn btn-primary"))))
+  })
+
+  observeEvent(input$apply_bulk_reweight, {
+    req(rv$authed, rv$is_admin, !rv$impersonating)
+    preview <- bulk_reweight_preview()
+    req(preview)
+    course <- gradebook_course()
+    sections <- sort(norm_key(scoped_sections()))
+    if (!identical(preview$course, course) || !identical(preview$sections, sections)) {
+      showNotification("The selected course or sections changed. Open a new bulk preview.", type = "warning")
+      return()
+    }
+    selected <- intersect(names(preview$plans), input$bulk_reweight_selected)
+    if (!length(selected)) {
+      showNotification("Select at least one student.", type = "warning")
+      return()
+    }
+    bulk_reweight_preview(NULL)
+    removeModal()
+    students <- bulk_reweight_students(course, sections)
+    outcomes <- withProgress(message = "Applying selected revisions", {
+      vapply(selected, function(uid) {
+        incProgress(1 / length(selected))
+        student <- students[students$user_id == uid, , drop = FALSE]
+        if (!nrow(student)) return(FALSE)
+        plan <- preview$plans[[uid]]
+        outcome <- with_reweight_student_scope(course, student$section, function(scope)
+          reweight_revision_request(uid, scope, plan$id, plan$from, plan$to, plan$level,
+                                    submitted_by = rv$user_id, approved_plan = plan))
+        identical(outcome$type, "message")
+      }, logical(1))
+    })
+    if (any(outcomes)) {
+      rv$gradebook_ver <- rv$gradebook_ver + 1L
+      session_wrote(session_wrote() + 1L)
+    }
+    showNotification(sprintf("Applied %d of %d revisions.%s", sum(outcomes), length(outcomes),
+      if (all(outcomes)) "" else " Some records changed or could not be saved. Run a new preview."),
+      type = if (all(outcomes)) "message" else "warning", duration = 8)
+  })
 
   # Download handlers (must be in server, not renderUI)
   # ── Masked exports ──────────────────────────────────────────────────────────

@@ -233,6 +233,68 @@ shiny::testServer(app$server, {
             grepl("0 pending", paste(as.character(output$rw_gradebook_requests_panel), collapse=""), fixed=TRUE))
 })
 
+# A paid 2-point move from Midterm to Final is improved by moving the same
+# weight from Final to the student's highest-scoring fully graded item.
+for (who in c("opt-a", "opt-b", "opt-other", "opt-hidden")) {
+  uid <- paste0(who, "@test.edu")
+  section <- if (who == "opt-other") "02" else "01"
+  app$db_exec("INSERT INTO users(user_id,display_name,is_admin,course,section,active,is_demo)
+    VALUES(?,?,0,'ECON 342',?,1,0);", list(uid, who, section))
+  lid <- app$token_credit(uid, who, -5, 0L, "grade_reweight", note = "paid fixture")
+  app$db_exec("INSERT INTO grade_reweight_requests(user_id,from_category,to_category,points,cost,ledger_id,level,course,status)
+    VALUES(?,'Midterm','Final',2,5,?,'assignment','econ 342','approved');", list(uid, lid))
+  for (item in c("PS1", "PS2", "Midterm", "Final")) {
+    score <- c(PS1=100, PS2=90, Midterm=80, Final=40)[[item]]
+    app$db_exec("INSERT INTO student_grades(user_id,assignment_name,score,max_score,grade_pct,course)
+      VALUES(?,?,?,100,?,'econ 342');", list(uid, item, score, score))
+  }
+}
+app$db_exec("INSERT INTO assessment_grade_imports(id,assessment_name,scope_key,gradebook_item,require_reveal)
+  VALUES(731,'Final assessment','econ 342::01','Final',1);")
+app$db_exec("INSERT INTO assessment_grade_values(import_id,user_id,field_key,field_label,value)
+  VALUES(731,'opt-hidden@test.edu','final_grade','Final grade',40);")
+hidden <- app$best_reweight_revision("opt-hidden@test.edu", "econ 342::01")
+stopifnot(is.null(hidden$plan), grepl("Reveal", hidden$message))
+opt_a <- app$best_reweight_revision("opt-a@test.edu", "econ 342::01")$plan
+stopifnot(opt_a$from == "Final", opt_a$to == "PS1", opt_a$points == 2L, opt_a$projected > opt_a$current)
+stopifnot(isTRUE(all.equal(opt_a$projected, app$compute_student_grade("opt-a@test.edu",
+  omit_reweight=opt_a$id, preview_reweight=data.frame(id=NA_integer_,level=opt_a$level,
+    from_category=opt_a$from,to_category=opt_a$to,points=opt_a$points))$overall)))
+
+# The student button previews before filing the optimizer's result. Once
+# filed, a pending student request is outside the scope of bulk application.
+shiny::testServer(app$server, {
+  rv$authed <- TRUE; rv$user_id <- "opt-a@test.edu"; rv$name <- "opt-a"; rv$course <- "ECON 342"; rv$section <- "01"
+  rv$is_admin <- FALSE; rv$is_demo <- FALSE
+  session$setInputs(optimize_reweight=1L)
+  stopifnot(!is.null(optimized_reweight()), !nrow(app$rw_pending_request(rv$user_id)))
+  session$setInputs(submit_optimized_reweight=1L)
+  stopifnot(nrow(app$rw_pending_request(rv$user_id)) == 1L,
+            app$compute_student_grade(rv$user_id)$overall == opt_a$current)
+})
+
+opt_b <- app$best_reweight_revision("opt-b@test.edu", "econ 342::01")$plan
+shiny::testServer(app$server, {
+  rv$authed <- TRUE; rv$user_id <- "admin@test.edu"; rv$name <- "Instructor"; rv$course <- "ECON 342"; rv$section <- "01"
+  rv$is_admin <- TRUE; rv$admin_role <- "super_admin"; rv$active_course <- "ECON 342"; rv$active_section <- "01"
+  rv$active_sections <- "01"; rv$impersonating <- FALSE
+  session$setInputs(preview_bulk_reweight=1L)
+  stopifnot(identical(names(bulk_reweight_preview()$plans), "opt-b@test.edu"))
+  # A grade arriving after preview invalidates the original optimization.
+  app$db_exec("UPDATE student_grades SET grade_pct=95 WHERE user_id='opt-b@test.edu' AND assignment_name='Final';")
+  session$setInputs(bulk_reweight_selected=c("opt-b@test.edu", "opt-other@test.edu"), apply_bulk_reweight=1L)
+  stopifnot(nrow(app$db_query("SELECT id FROM grade_reweight_requests WHERE replaces_id=?;", list(opt_b$id))) == 0L)
+  app$db_exec("UPDATE student_grades SET grade_pct=40 WHERE user_id='opt-b@test.edu' AND assignment_name='Final';")
+  session$setInputs(preview_bulk_reweight=2L)
+  session$setInputs(bulk_reweight_selected=c("opt-b@test.edu", "opt-other@test.edu"), apply_bulk_reweight=2L)
+  applied_b <- app$db_query("SELECT * FROM grade_reweight_requests WHERE replaces_id=?;", list(opt_b$id))
+  stopifnot(nrow(applied_b) == 1L, applied_b$status == "approved", applied_b$reviewed_by == "admin@test.edu",
+    isTRUE(all.equal(app$compute_student_grade("opt-b@test.edu")$overall, opt_b$projected)),
+    app$token_balance_in_course("opt-b@test.edu") == -5,
+    nrow(app$rw_pending_request("opt-a@test.edu")) == 1L,
+    nrow(app$db_query("SELECT id FROM grade_reweight_requests WHERE user_id='opt-other@test.edu';")) == 1L)
+})
+
 source_text <- paste(readLines(app_path, warn=FALSE), collapse="\n")
 stopifnot(grepl('type="button"', source_text, fixed=TRUE))
 stopifnot(grepl("{priority:'event'});return false;", source_text, fixed=TRUE))

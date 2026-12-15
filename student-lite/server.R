@@ -934,11 +934,16 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
       result <- hub$with_setting_context(setting_context(user), { done <- reweight_buy(user, body); c(done, list(prices = prices(user))) })
       return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
     }
+    if (method == "GET" && path == "/api/reweight-optimize") {
+      result <- hub$with_setting_context(setting_context(user), hub$best_reweight_revision(user$user_id, scope_key(user)))
+      return(lite_json(result, headers = list("Cache-Control" = "no-store")))
+    }
     if (method == "POST" && path == "/api/reweight-revision") {
       body <- read_body(req)
       if (is.null(body)) return(lite_json(list(error = "Bad request"), 400L))
       result <- hub$with_setting_context(setting_context(user), {
-        outcome <- hub$reweight_revision_request(user$user_id, scope_key(user), body$id, body$from, body$to, body$level)
+        outcome <- hub$reweight_revision_request(user$user_id, scope_key(user), body$id, body$from, body$to, body$level,
+                                                 require_optimal = isTRUE(body$optimize))
         list(ok = identical(outcome$type, "message"), message = outcome$message, prices = prices(user))
       })
       return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))

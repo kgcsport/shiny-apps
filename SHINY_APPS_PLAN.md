@@ -196,6 +196,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Decision Log
 
+- **2026-12-15** — Optimize one paid grade reweight at a time using the highest projected course grade under the existing gradebook rules and released scores. Student submissions require instructor approval. The professor can preview and apply selected revisions in the active course and sections. Bulk uses approved purchases, skips pending requests and unrevealed scores, and rechecks the preview before applying. Existing token debits carry forward.
+
 - **2026-12-14** — Show a Revise button and a numbered receipt. An instructor can submit through View as Student within their authorized course and sections, with the submitting instructor recorded on the request. Open pending reviews at the top of Grades & Gradebook and refresh the queue when another session files a request. The original payment and grading rules still apply.
 
 - **2026-12-14** — Students may propose a replacement for a paid grade-reweight request during the existing spending window. The replacement uses the same number of percentage points and the original token debit. An instructor must approve the replacement. A declined revision retains the original purchase and its prior approval status. A revision can move weight from an individual assignment into a different category, including from the final to Participation or Problem Sets.
@@ -710,6 +712,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-15** — Added Optimize reweighting to Shiny and Student Lite and a scoped bulk preview in Grades & Gradebook. The grade-reweight and Student Lite regression suites passed. Chromium verified the student preview and submission and applied two in-scope revisions while retaining the pending student request and the other section's weights. Staging image `class-job-market-reweight-optimizer:local` (`dc5bc789167d`).
 
 - **2026-12-14** — Fixed a silent submission block in View as Student and moved review actions out of the raw-grade section. Chromium verified instructor submission, inline validation, a numbered receipt, a separate open review queue updating and approving, and Student Lite submission and rejection feedback. Staging image `class-job-market-reweight-receipts:local` (`6ff6e3ec836d`).
 
@@ -1372,7 +1376,7 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Next actions
 
-Release the tested grade-reweight submission and review fixes in the next coordinated Shiny and Student Lite update.
+Release the tested grade-reweight submission, review, and optimization changes in the next coordinated Shiny and Student Lite update.
 
 Stage the job-offer picker repair on a random-wage date with multiple jobs before promoting it.
 

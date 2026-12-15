@@ -622,6 +622,29 @@
     if (f.revision_feedback) add(card, 'p', { role: 'status' }, 'Revision declined. ' + f.revision_feedback);
     if (!f.purchases.length) return;
     var open = add(card, 'button', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'rw-revision' }, 'Revise');
+    var optimize = add(card, 'button', { type: 'button' }, 'Optimize reweighting');
+    var preview = add(card, 'div', { 'aria-live': 'polite' });
+    optimize.addEventListener('click', function () {
+      optimize.disabled = true;
+      preview.textContent = 'Checking paid reweights…';
+      api('GET', 'api/reweight-optimize').then(function (res) { return res.json(); }).then(function (result) {
+        preview.textContent = '';
+        if (!result.plan) {
+          add(preview, 'p', { role: 'status' }, result.message || result.error || 'Could not calculate an optimized revision.');
+          return;
+        }
+        var plan = result.plan;
+        add(preview, 'p', {}, plan.from + ' → ' + plan.to + ' (' + plan.points + ' percentage points).');
+        add(preview, 'p', {}, 'Course grade with posted scores: ' + plan.current.toFixed(2) + '% → ' + plan.projected.toFixed(2) + '%.');
+        add(preview, 'p', { 'class': 'sub' }, 'Uses the points you already paid for. Takes effect after instructor approval.');
+        var send = add(preview, 'button', { type: 'button' }, 'Submit optimized revision');
+        send.addEventListener('click', function () {
+          send.disabled = true;
+          act('api/reweight-revision', { id: plan.id, from: plan.from, to: plan.to, level: plan.level, optimize: true }, 'prices');
+        });
+      }).catch(function () { preview.textContent = 'Could not load a grade reweight suggestion. Try again.'; })
+        .finally(function () { optimize.disabled = false; });
+    });
     var panel = add(card, 'div', { id: 'rw-revision', hidden: '' });
     add(panel, 'p', { 'class': 'sub' }, 'Choose a new move for the same percentage points. It uses the tokens you already paid and takes effect after your instructor approves.');
     var form = add(panel, 'form', { 'class': 'pay' });
