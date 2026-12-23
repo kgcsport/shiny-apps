@@ -37,6 +37,12 @@ lite_hub_path <- function() {
 lite_load_hub <- function(path = lite_hub_path()) {
   hub <- new.env(parent = globalenv())
   source(path, local = hub, chdir = TRUE)
+  risk_dir <- file.path(dirname(path), "..", "club-insurance-game")
+  risk <- new.env(parent = globalenv())
+  sys.source(file.path(risk_dir, "risk_math.R"), envir = risk)
+  sys.source(file.path(risk_dir, "student_play.R"), envir = risk)
+  risk$risk_insurance_schema(function(sql) DBI::dbExecute(hub$main_con(), sql))
+  hub$lite_risk <- risk
   hub
 }
 
@@ -455,26 +461,79 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
                else hub$price_war_play(q, hub$db_exec, course, section, user$user_id, user$display_name, action)
     list(ok = !is.null(message), message = message %||% "Choices are not being accepted right now.")
   }
-  # Games: the hub's catalog, which game the instructor has started for this
-  # class, and where to open each. The games themselves are separate apps.
-  games <- function(user) {
+  active_game <- function(user) {
     state <- q("SELECT active_game FROM scope_arcade_state WHERE scope_key=? LIMIT 1;", list(scope_key(user)))
-    live <- if (nrow(state)) text_or(state$active_game[1], "") else ""
+    if (nrow(state)) text_or(state$active_game[1], "") else ""
+  }
+  risk <- hub$lite_risk
+  risk_query <- function(sql, params) DBI::dbGetQuery(hub$main_con(), sql, params = params)
+  risk_exec <- function(sql, params = NULL) {
+    if (is.null(params)) DBI::dbExecute(hub$main_con(), sql)
+    else DBI::dbExecute(hub$main_con(), sql, params = params)
+  }
+  risk_insurance <- function(user) {
+    r <- risk$risk_latest_round(risk_query, text_or(user$course, ""), text_or(user$section, ""))
+    if (!nrow(r)) return(list(round = NULL))
+    mine <- risk$risk_my_choice(risk_query, r, user$user_id)
+    terms <- if (nrow(mine) && r$status[1] %in% c("closed", "settled", "revealed")) {
+      list(balance = mine$starting_balance[1], loss = mine$loss_amount[1], premium = mine$posted_premium[1])
+    } else risk$risk_terms(risk_query, r, user$user_id)
+    outcome <- if (identical(r$status[1], "revealed"))
+      risk_query("SELECT shocked, net_change, end_balance FROM risk_insurance_outcomes
+         WHERE course=? AND section=? AND round=? AND user_id=?;",
+        list(r$course[1], r$section[1], r$round[1], user$user_id))
+    c(list(round = as.integer(r$round[1]), status = r$status[1], probability = r$probability[1],
+           loss_rule = if (r$loss_type[1] == "percent") paste0(risk$risk_format_tokens(100 * r$loss_value[1]), "% of your starting balance")
+                       else paste0(risk$risk_format_tokens(r$loss_value[1]), " tokens"),
+           mine = if (nrow(mine)) list(max_premium = mine$max_premium[1], purchased = mine$purchased[1] == 1L,
+                                      premium = mine$posted_premium[1]),
+           outcome = if (!is.null(outcome) && nrow(outcome)) as.list(outcome[1, ])), terms)
+  }
+  risk_move <- function(user, body) {
+    risk$risk_save_choice(risk_query, risk_exec, text_or(user$course, ""), text_or(user$section, ""),
+                          user$user_id, user$display_name, body$round, body$max_premium,
+                          function() identical(active_game(user), "club-insurance-game"))
+  }
+
+  # Serve the browser-only pilots from the same source as the Worker.
+  activity_dir <- file.path(lite_dir, "..", "lightweight-apps", "public")
+  activity_assets <- c(
+    "/activities/airplanes-game/" = "airplanes-game/index.html",
+    "/activities/tax-incidence/" = "tax-incidence/index.html",
+    "/activities/styles.css" = "styles.css",
+    "/activities/modules/airplanes-game.js" = "modules/airplanes-game.js",
+    "/activities/modules/tax-incidence.js" = "modules/tax-incidence.js"
+  )
+  activity_ready <- function(id) {
+    needed <- c(paste0(id, "/index.html"), paste0("modules/", id, ".js"), "styles.css")
+    all(file.exists(file.path(activity_dir, needed)))
+  }
+  airplanes_ready <- activity_ready("airplanes-game")
+  tax_ready <- activity_ready("tax-incidence")
+
+  # The hub's catalog and the running activity for the student's class.
+  games <- function(user) {
+    live <- active_game(user)
     class_query <- paste0("?course=", utils::URLencode(text_or(user$course, ""), reserved = TRUE),
                           "&section=", utils::URLencode(text_or(user$section, ""), reserved = TRUE))
     list(live = live, price_war = if (identical(live, "price_war")) price_war(user),
+         risk_insurance = if (identical(live, "club-insurance-game")) risk_insurance(user),
          games = lapply(hub$GAMES, function(g) {
            is_live <- identical(g$id, live)
-           # Price War is played on this page while it is live.
-           if (is_live && identical(g$id, "price_war")) return(list(id = g$id, label = g$label, desc = g$desc, live = TRUE, here = TRUE))
-           # Review Quiz is played on this page's Quiz tab at any time.
-           if (identical(g$id, "review-quiz")) return(list(id = g$id, label = g$label, desc = g$desc, live = is_live, view = "quiz"))
-           # A game shown inside the main app opens there, for this class, while it is live.
+           card <- list(id = g$id, label = g$label, desc = g$desc, live = is_live)
+           if (is_live && identical(g$id, "price_war")) return(c(card, list(here = TRUE)))
+           if (is_live && identical(g$id, "club-insurance-game"))
+             return(c(card, list(here = TRUE, results = paste0(g$url, class_query, "&view=results"))))
+           if (identical(g$id, "review-quiz")) return(c(card, list(view = "quiz")))
+           if (airplanes_ready && identical(g$id, "airplanes-game"))
+             return(c(card, list(url = "activities/airplanes-game/")))
            url <- if (is.null(g$url)) "/class-job-market/" else if (is_live && isTRUE(g$embedded)) paste0(g$url, class_query) else g$url
-           list(id = g$id, label = g$label, desc = g$desc, live = is_live,
-                url = if (is_live || identical(g$type, "either") || !isTRUE(g$embedded)) url)
+           c(card, list(url = if (is_live || identical(g$type, "either") || !isTRUE(g$embedded)) url))
          }),
-         demos = lapply(hub$DEMOS, function(d) list(label = d$label, desc = d$desc, url = d$url)))
+         demos = lapply(hub$DEMOS, function(d) {
+           url <- if (tax_ready && identical(d$id, "tax-incidence")) "activities/tax-incidence/" else d$url
+           list(label = d$label, desc = d$desc, url = url)
+         }))
   }
   buy_pass <- function(user, product_id) {
     outcome <- hub$insurance_checkout(user$user_id, user$display_name, scope_key(user), product_id)
@@ -789,9 +848,9 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
 
   index_path <- file.path(lite_dir, "public", "index.html")
   tracker_path <- file.path(lite_dir, "public", "tracker.html")
-  page <- function(path) list(
+  page <- function(path, content_type = "text/html") list(
     status = 200L,
-    headers = list("Content-Type" = "text/html; charset=utf-8", "Cache-Control" = "no-cache",
+    headers = list("Content-Type" = paste0(content_type, "; charset=utf-8"), "Cache-Control" = "no-cache",
                    "X-Content-Type-Options" = "nosniff", "Referrer-Policy" = "same-origin",
                    "Content-Security-Policy" = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'"),
     body = paste(readLines(path, warn = FALSE, encoding = "UTF-8"), collapse = "\n"))
@@ -805,6 +864,12 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     method <- toupper(req$REQUEST_METHOD %||% "GET")
     if (method == "GET" && path %in% c("/", "/index.html")) return(page(index_path))
     if (method == "GET" && path %in% c("/tracker", "/tracker/")) return(page(tracker_path))
+    if (method == "GET" && path %in% names(activity_assets)) {
+      asset <- file.path(activity_dir, activity_assets[[path]])
+      if (!file.exists(asset)) return(lite_json(list(error = "Not found"), 404L))
+      type <- switch(tools::file_ext(asset), html = "text/html", css = "text/css", js = "text/javascript")
+      return(page(asset, type))
+    }
     if (method == "GET" && path == "/healthz") return(lite_json(list(ok = TRUE)))
     if (!startsWith(path, "/api/")) return(lite_json(list(error = "Not found"), 404L))
     # State-changing calls must come from this page's own script.
@@ -973,6 +1038,12 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     if (method == "POST" && path == "/api/price-war") {
       body <- read_body(req)
       result <- c(price_war_move(user, body$action), list(games = games(user)))
+      return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
+    }
+    if (method == "POST" && path == "/api/risk-insurance") {
+      body <- read_body(req)
+      if (is.null(body) || !is.list(body)) return(lite_json(list(error = "Bad request"), 400L))
+      result <- c(risk_move(user, body), list(games = games(user)))
       return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
     }
     if (method == "GET" && path == "/api/questions")

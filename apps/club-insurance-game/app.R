@@ -15,6 +15,7 @@ shared_path <- Filter(file.exists, shared_candidates)
 if (!length(shared_path)) stop("Cannot find shared SQLite helper.")
 source(shared_path[[1]])
 source(file.path(this_dir,"risk_math.R"))
+source(file.path(this_dir,"student_play.R"))
 
 DB_PATH <- shared_db_path()
 con <- NULL
@@ -22,7 +23,7 @@ db <- function() { if (is.null(con) || !dbIsValid(con)) con <<- connect_sqlite(D
 q <- function(sql,p=list()) if(length(p)) dbGetQuery(db(),sql,params=p) else dbGetQuery(db(),sql)
 x <- function(sql,p=list()) if(length(p)) dbExecute(db(),sql,params=p) else dbExecute(db(),sql)
 key <- function(course,section) paste0(norm(course),"::",norm(section))
-fmt <- function(z) sub("\\.?0+$","",sprintf("%.2f",round_tokens(z)))
+fmt <- risk_format_tokens
 risk_comparison_table <- function(rows, facets = "round") {
   if (!nrow(rows)) return(data.frame())
   available <- c("round","loss_rule","loss_size","probability","premium_rate",
@@ -60,29 +61,7 @@ risk_distribution_data <- function(rows, metric = "max_premium", facets = "round
   data.frame(value=values,facet=facet,metric=unname(metrics[metric]),stringsAsFactors=FALSE)
 }
 
-x("CREATE TABLE IF NOT EXISTS risk_insurance_rounds(
- course TEXT NOT NULL, section TEXT NOT NULL, round INTEGER NOT NULL,
- status TEXT NOT NULL DEFAULT 'draft', loss_type TEXT NOT NULL DEFAULT 'percent',
- loss_value REAL NOT NULL DEFAULT 0.2, probability REAL NOT NULL DEFAULT 0.5,
- premium_rate REAL NOT NULL DEFAULT 0.5, apply_tokens INTEGER NOT NULL DEFAULT 1,
- settle_seed INTEGER NOT NULL DEFAULT 1, created_by TEXT,
- created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
- PRIMARY KEY(course,section,round));")
-x("CREATE TABLE IF NOT EXISTS risk_insurance_choices(
- course TEXT NOT NULL, section TEXT NOT NULL, round INTEGER NOT NULL,
- user_id TEXT NOT NULL, display_name TEXT, starting_balance REAL NOT NULL,
- loss_amount REAL NOT NULL, posted_premium REAL NOT NULL, max_premium REAL NOT NULL,
- purchased INTEGER NOT NULL, submitted_at TEXT DEFAULT CURRENT_TIMESTAMP,
- PRIMARY KEY(course,section,round,user_id));")
-x("CREATE TABLE IF NOT EXISTS risk_insurance_outcomes(
- id INTEGER PRIMARY KEY AUTOINCREMENT, course TEXT NOT NULL, section TEXT NOT NULL,
- round INTEGER NOT NULL, user_id TEXT NOT NULL, display_name TEXT,
- shocked INTEGER NOT NULL, premium_debit REAL NOT NULL DEFAULT 0,
- loss_debit REAL NOT NULL DEFAULT 0, indemnity_credit REAL NOT NULL DEFAULT 0,
- net_change REAL NOT NULL DEFAULT 0, end_balance REAL,
- premium_ledger_id INTEGER, loss_ledger_id INTEGER, indemnity_ledger_id INTEGER,
- settled_at TEXT DEFAULT CURRENT_TIMESTAMP,
- UNIQUE(course,section,round,user_id));")
+risk_insurance_schema(x)
 
 GOOGLE_AUTH_ENABLED <- nzchar(Sys.getenv("GOOGLE_CLIENT_ID","")) && nzchar(Sys.getenv("GOOGLE_CLIENT_SECRET","")) && nzchar(Sys.getenv("SHINY_APP_URL",""))
 shared_auth_js <- tags$script(HTML("(function(){
@@ -176,7 +155,7 @@ server <- function(input,output,session) {
     rv$player_user<-rv$user;rv$player_name<-rv$name;rv$impersonating<-FALSE
   },ignoreNULL=TRUE)
 
-  latest_round <- function() if(nzchar(rv$course)&&nzchar(rv$section)) q("SELECT * FROM risk_insurance_rounds WHERE lower(course)=lower(?) AND lower(section)=lower(?) ORDER BY round DESC LIMIT 1;",list(rv$course,rv$section)) else data.frame()
+  latest_round <- function() risk_latest_round(q, rv$course, rv$section)
   is_active <- function() {z<-tryCatch(q("SELECT active_game FROM scope_arcade_state WHERE scope_key=?;",list(key(rv$course,rv$section))),error=function(e)data.frame());nrow(z)&&identical(z$active_game[1],"club-insurance-game")}
   state <- reactivePoll(1500,session,
     checkFunc=function(){r<-latest_round();paste(rv$course,rv$section,is_active(),if(nrow(r))paste(r$round[1],r$status[1],r$updated_at[1])else"",sep="|")},
@@ -184,8 +163,12 @@ server <- function(input,output,session) {
   submission_data <- reactivePoll(1500,session,
     checkFunc=function(){r<-latest_round();if(!nrow(r))return("");z<-q("SELECT COUNT(*) n,COALESCE(MAX(submitted_at),'') ts,COALESCE(SUM(purchased),0) buyers FROM risk_insurance_choices WHERE lower(course)=lower(?) AND lower(section)=lower(?) AND round=?;",list(rv$course,rv$section,r$round[1]));paste(z$n,z$ts,z$buyers,sep="|")},
     valueFunc=function(){r<-latest_round();if(!nrow(r))return(data.frame());q("SELECT * FROM risk_insurance_choices WHERE lower(course)=lower(?) AND lower(section)=lower(?) AND round=? ORDER BY user_id;",list(rv$course,rv$section,r$round[1]))})
-  my_choice <- reactive({rv$choice_ver;r<-state()$round;if(!nrow(r)||!nzchar(rv$player_user))return(data.frame());q("SELECT * FROM risk_insurance_choices WHERE lower(course)=lower(?) AND lower(section)=lower(?) AND round=? AND lower(user_id)=lower(?);",list(rv$course,rv$section,r$round[1],rv$player_user))})
-  balance <- function(uid) {z<-q("SELECT COALESCE(SUM(amount),0) b FROM token_ledger WHERE lower(user_id)=lower(?);",list(uid));round_tokens(z$b[1]%||%0)}
+  my_choice <- reactive({
+    rv$choice_ver
+    r <- state()$round
+    if (!nrow(r) || !nzchar(rv$player_user)) return(data.frame())
+    risk_my_choice(q, r, rv$player_user)
+  })
   analytics <- function(r,choices) {
     if(!nrow(choices))return(choices)
     choices$expected_loss<-r$probability[1]*choices$loss_amount
@@ -235,12 +218,11 @@ server <- function(input,output,session) {
 
   observeEvent(input$save_choice,{
     req(logged_in());if(rv$admin&&!rv$impersonating){showNotification("Administrators are not student players.",type="warning");return()}
-    s<-state();r<-s$round;if(!s$active||!nrow(r)||r$status[1]!="open"){showNotification("This round is not open.",type="error");return()}
-    b<-balance(rv$player_user);loss<-insurance_loss(b,r$loss_type[1],r$loss_value[1]);premium<-insurance_premium(loss,r$premium_rate[1]);wtp<-round_tokens(input$max_premium%||%NA_real_)
-    if(!is.finite(wtp)||wtp<0||wtp>loss+0.005){showNotification(paste0("Enter a maximum premium from 0 to ",fmt(loss),"."),type="error");return()}
-    buy<-as.integer(insurance_purchase(wtp,premium))
-    x("INSERT INTO risk_insurance_choices(course,section,round,user_id,display_name,starting_balance,loss_amount,posted_premium,max_premium,purchased,submitted_at) VALUES(?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(course,section,round,user_id) DO UPDATE SET display_name=excluded.display_name,starting_balance=excluded.starting_balance,loss_amount=excluded.loss_amount,posted_premium=excluded.posted_premium,max_premium=excluded.max_premium,purchased=excluded.purchased,submitted_at=CURRENT_TIMESTAMP;",list(rv$course,rv$section,r$round[1],rv$player_user,rv$player_name,b,loss,premium,wtp,buy))
-    rv$choice_ver<-rv$choice_ver+1L;showNotification(if(buy)paste0("Saved. You buy full insurance for ",fmt(premium)," tokens.")else"Saved. You remain uninsured at the posted price.")
+    expected <- state()$round
+    result <- risk_save_choice(q, x, rv$course, rv$section, rv$player_user, rv$player_name,
+                               expected$round[1], input$max_premium, is_active)
+    if (result$ok) rv$choice_ver <- rv$choice_ver + 1L
+    showNotification(result$message, type = if (result$ok) "message" else "error")
   })
 
   save_round <- function(status="draft") {
@@ -282,7 +264,7 @@ server <- function(input,output,session) {
     if(!s$active)return(div(class="card muted","Risk & Insurance is not active for this class / section."))
     if(!nrow(r))return(div(class="card muted","Your instructor has not created a round."))
     if(rv$admin&&!rv$impersonating)return(div(class="card",h3("Instructor view"),p("Use Settings to configure the round and Results to project aggregates.")))
-    b<-balance(rv$player_user);loss<-insurance_loss(b,r$loss_type[1],r$loss_value[1]);premium<-insurance_premium(loss,r$premium_rate[1]);saved<-my_choice()
+    terms <- risk_terms(q, r, rv$player_user); b <- terms$balance; loss <- terms$loss; premium <- terms$premium; saved <- my_choice()
     round_desc<-if(r$loss_type[1]=="percent")paste0(fmt(100*r$loss_value[1]),"% of your starting balance")else paste0(fmt(r$loss_value[1])," tokens")
     div(class="card",h3(paste("Round",r$round[1])),p(class=if(r$status[1]=="open")"live"else"muted",toupper(r$status[1])),
       div(class="metric-grid",div(class="metric","Starting balance",tags$b(fmt(b)," tokens")),div(class="metric","Loss if unlucky",tags$b(paste0(fmt(loss)," tokens"))),div(class="metric","Chance of loss",tags$b(paste0(fmt(100*r$probability[1]),"%"))),div(class="metric","Full-insurance price",tags$b(paste0(fmt(premium)," tokens")))),
@@ -351,7 +333,10 @@ server <- function(input,output,session) {
   })
   observeEvent(input$env_course,{e<-environments();rows<-e[norm(e$course)==norm(input$env_course),,drop=FALSE];if(nrow(rows))choose_env(input$env_course,rows$section[1])},ignoreInit=TRUE)
   observeEvent(input$env_section,choose_env(input$env_course%||%rv$course,input$env_section%||%""),ignoreInit=TRUE)
-  session$onSessionEnded(function(){if(!is.null(con)&&dbIsValid(con))dbDisconnect(con)})
 }
 
-shinyApp(ui,server)
+shinyApp(ui, server, onStart = function() {
+  onStop(function() {
+    if (!is.null(con) && dbIsValid(con)) dbDisconnect(con)
+  })
+})

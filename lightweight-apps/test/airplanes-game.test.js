@@ -11,3 +11,9 @@ test("airplane rows preserve blank outputs but chart only uses completed observa
 test("airplane CSV quotes data safely", () => {
   assert.equal(airplanesCsv([{ firm: "A, team", workers: 2, output: 9 }]), "Firm,Workers,Planes_produced\n\"A, team\",2,9\n");
 });
+
+test("a blank worker count is missing while an explicit zero is plotted", () => {
+  const rows = [{ firm: "A", workers: "", output: 9 }, { firm: "B", workers: 0, output: 0 }];
+  assert.deepEqual(chartPoints(rows), [rows[1]]);
+  assert.match(airplanesCsv(rows), /A,,9/);
+});

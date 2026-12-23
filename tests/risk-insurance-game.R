@@ -29,8 +29,9 @@ if (!is.na(implied_crra(2,.5,4,4))) stop("CRRA must be undefined at zero bad-sta
 
 app <- paste(readLines(app_path,warn=FALSE),collapse="\n")
 hub <- paste(readLines(hub_path,warn=FALSE),collapse="\n")
-required_app <- c("risk_insurance_rounds","risk_insurance_choices","risk_insurance_outcomes",
-  "PRIMARY KEY(course,section,round,user_id)","apply_tokens","insurance_outcome(",
+play <- paste(readLines(file.path(dirname(app_path), "student_play.R")), collapse = "\n")
+stopifnot(grepl("PRIMARY KEY(course,section,round,user_id)", play, fixed = TRUE))
+required_app <- c("risk_insurance_rounds","risk_insurance_choices","risk_insurance_outcomes","apply_tokens","insurance_outcome(",
   "endowment_band(","implied_cara","implied_crra","Naïve rank","Results sealed",
   "req(rv$admin,!rv$impersonating)","earning,note) VALUES(?,?,?,?,?,0,?)",
   "risk_impersonate_user","risk_stop_impersonating","results_round_sel",

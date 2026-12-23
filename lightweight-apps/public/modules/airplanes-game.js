@@ -4,17 +4,22 @@ export const INITIAL_ROWS = Object.freeze([
   { firm: "C", workers: 1, output: "" }
 ]);
 
+function numberOrBlank(value) {
+  if (value === null || value === undefined || String(value).trim() === "") return "";
+  const number = Number(value);
+  return Number.isFinite(number) ? number : "";
+}
+
 export function normalizeRows(rows) {
-  return rows.map((row, index) => ({
-    firm: String(row.firm ?? "").trim(),
-    workers: Math.max(0, Number(row.workers) || 0),
-    output: row.output === "" || row.output === null || row.output === undefined ? "" : Math.max(0, Number(row.output) || 0),
-    id: row.id ?? `${index}-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`
+  return rows.map(row => ({
+    firm: String(row.firm ?? ""),
+    workers: numberOrBlank(row.workers),
+    output: numberOrBlank(row.output)
   }));
 }
 
 export function chartPoints(rows) {
-  return normalizeRows(rows).filter(row => row.firm && row.output !== "").map(({ firm, workers, output }) => ({ firm, workers, output }));
+  return normalizeRows(rows).filter(row => row.firm !== "" && row.workers !== "" && row.output !== "");
 }
 
 function escapeCsv(value) {

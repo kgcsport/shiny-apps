@@ -1,6 +1,176 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Airplane Production Experiment — Preview</title><link rel="stylesheet" href="/styles.css"></head>
-<body><main class="app"><header><p class="eyebrow">Lightweight preview</p><h1>Airplane Production Experiment</h1><p>Enter teams’ workers and planes. Data stays in this browser and can be exported as CSV.</p></header><section class="layout"><section class="panel"><div class="table-wrap"><table class="data-table"><thead><tr><th>Firm</th><th>Workers</th><th>Planes</th><th><span class="visually-hidden">Remove</span></th></tr></thead><tbody id="rows"></tbody></table></div><div class="button-row"><button id="add" class="button primary">Add row</button><button id="reset" class="button">Reset</button><button id="download" class="button">Download CSV</button></div><p id="status" class="status" role="status"></p></section><section class="panel chart-panel"><svg id="chart" class="chart" viewBox="0 0 720 500" role="img" aria-labelledby="chart-title chart-description"><title id="chart-title">Airplane production scatter plot</title><desc id="chart-description">Plots workers against planes produced for each completed row.</desc></svg></section></section></main>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Airplane Production Experiment</title>
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+<main class="app">
+  <header>
+    <h1>Airplane Production Experiment</h1>
+    <p>Enter teams’ workers and planes. Data stays in this browser and can be exported as CSV.</p>
+  </header>
+  <div class="layout airplanes-layout">
+    <section class="panel" aria-label="Production data">
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>Firm</th><th>Workers</th><th>Planes</th><th><span class="visually-hidden">Remove</span></th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div class="button-row">
+        <button id="add" class="button primary" type="button">Add row</button>
+        <button id="reset" class="button" type="button">Reset</button>
+        <button id="download" class="button" type="button">Download CSV</button>
+      </div>
+      <p id="status" class="status" role="status"></p>
+    </section>
+    <section class="panel chart-panel" aria-label="Production chart">
+      <svg id="chart" class="chart" viewBox="0 0 720 500" role="img" aria-labelledby="chart-title chart-description">
+        <title id="chart-title">Airplane production scatter plot</title>
+        <desc id="chart-description">Plots workers against planes produced for each completed row.</desc>
+      </svg>
+    </section>
+  </div>
+</main>
 <script type="module">
-import {INITIAL_ROWS,airplanesCsv,chartPoints,normalizeRows} from "/modules/airplanes-game.js";const $=id=>document.getElementById(id),key="lightweight-airplanes-game-v1",colors=["#1769aa","#a21c34","#19723b","#8a4dad","#bd6d16","#087a91"];let rows=restore();function restore(){try{const x=JSON.parse(localStorage.getItem(key));if(Array.isArray(x)&&x.length)return normalizeRows(x)}catch{}return normalizeRows(INITIAL_ROWS)}function save(m="Saved on this browser."){localStorage.setItem(key,JSON.stringify(rows));$("status").textContent=m}function update(i,p){rows[i]=normalizeRows([{...rows[i],...p}])[0];render()}function cell(type,value,label,fn){const e=document.createElement("input");e.type=type;e.value=value;e.setAttribute("aria-label",label);if(type==="number"){e.min="0";e.step="1"}e.oninput=()=>fn(e.value);return e}function table(){const b=$("rows");b.replaceChildren(...rows.map((r,i)=>{const tr=document.createElement("tr"),f=document.createElement("td"),w=document.createElement("td"),o=document.createElement("td"),d=document.createElement("td");f.append(cell("text",r.firm,`Firm ${i+1}`,v=>update(i,{firm:v})));w.append(cell("number",r.workers,`Workers ${i+1}`,v=>update(i,{workers:v})));const out=cell("number",r.output,`Planes ${i+1}`,v=>update(i,{output:v}));out.placeholder="Enter output";o.append(out);const del=document.createElement("button");del.className="icon-button";del.textContent="×";del.title="Remove row";del.disabled=rows.length===1;del.onclick=()=>{rows.splice(i,1);render("Row removed.")};d.append(del);tr.append(f,w,o,d);return tr}))}function chart(){const s=$("chart"),p=chartPoints(rows),N="http://www.w3.org/2000/svg",D={w:720,h:500,l:78,r:28,t:26,b:64},mw=Math.max(4,...p.map(x=>x.workers)),mo=Math.max(4,...p.map(x=>x.output)),xm=Math.ceil(mw*1.2),ym=Math.ceil(mo*1.2),x=v=>D.l+v/xm*(D.w-D.l-D.r),y=v=>D.t+(1-v/ym)*(D.h-D.t-D.b);s.replaceChildren();const a=(t,q,z="")=>{const e=document.createElementNS(N,t);Object.entries(q).forEach(([k,v])=>e.setAttribute(k,v));e.textContent=z;s.append(e)};for(let i=0;i<=5;i++){const xv=xm*i/5,yv=ym*i/5;a("line",{x1:x(xv),y1:y(0),x2:x(xv),y2:y(ym),class:"grid"});a("line",{x1:x(0),y1:y(yv),x2:x(xm),y2:y(yv),class:"grid"});a("text",{x:x(xv),y:y(0)+22,class:"label","text-anchor":"middle"},xv.toFixed(1));a("text",{x:x(0)-10,y:y(yv)+4,class:"label","text-anchor":"end"},yv.toFixed(1))}a("line",{x1:x(0),y1:y(0),x2:x(xm),y2:y(0),class:"axis","stroke-width":"2"});a("line",{x1:x(0),y1:y(0),x2:x(0),y2:y(ym),class:"axis","stroke-width":"2"});if(!p.length){a("text",{x:x(xm/2),y:y(ym/2),class:"label","text-anchor":"middle"},"Enter output values to see the chart.");return}p.forEach((v,i)=>{const c=colors[i%colors.length];a("circle",{cx:x(v.workers),cy:y(v.output),r:"8",fill:c,stroke:"#fff","stroke-width":"2"});a("text",{x:x(v.workers)+12,y:y(v.output)-7,fill:c,"font-size":"13","font-weight":"800"},v.firm)})}function render(m){table();chart();save(m)}function download(){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([airplanesCsv(rows)],{type:"text/csv"}));a.download="airplane-production.csv";a.click();URL.revokeObjectURL(a.href);$("status").textContent="Downloaded CSV."}$("add").onclick=()=>{rows.push(normalizeRows([{firm:String.fromCharCode(65+rows.length%26),workers:1,output:""}])[0]);render("Added a row.")};$("reset").onclick=()=>{rows=normalizeRows(INITIAL_ROWS);render("Reset to three firms.")};$("download").onclick=download;render("Ready. Data is stored only in this browser.");
-</script></body></html>
+import { INITIAL_ROWS, airplanesCsv, chartPoints, normalizeRows } from "../modules/airplanes-game.js";
+
+const byId = id => document.getElementById(id);
+const storageKey = "lightweight-airplanes-game-v1";
+const colors = ["#1769aa", "#a21c34", "#19723b", "#8a4dad", "#bd6d16", "#087a91"];
+let rows = restore();
+
+function restore() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (Array.isArray(saved) && saved.length) return normalizeRows(saved);
+  } catch {
+    // Storage may be blocked. The table and CSV still work in this session.
+  }
+  return normalizeRows(INITIAL_ROWS);
+}
+
+function save(message = "Saved on this browser.") {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(rows));
+    byId("status").textContent = message;
+  } catch {
+    byId("status").textContent = "Browser storage is unavailable. Download a CSV to keep your data.";
+  }
+}
+
+function inputCell(index, field, label, type) {
+  const cell = document.createElement("td");
+  const control = document.createElement("input");
+  control.type = type;
+  control.value = rows[index][field];
+  control.setAttribute("aria-label", `${label} ${index + 1}`);
+  if (type === "number") control.step = "any";
+  control.addEventListener("input", () => {
+    rows[index] = normalizeRows([{ ...rows[index], [field]: control.value }])[0];
+    drawChart();
+    save();
+  });
+  cell.append(control);
+  return cell;
+}
+
+function drawTable() {
+  byId("rows").replaceChildren(...rows.map((_, index) => {
+    const row = document.createElement("tr");
+    const actions = document.createElement("td");
+    const remove = document.createElement("button");
+    remove.className = "icon-button";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", `Remove row ${index + 1}`);
+    remove.disabled = rows.length === 1;
+    remove.addEventListener("click", () => {
+      rows.splice(index, 1);
+      render("Row removed.");
+    });
+    actions.append(remove);
+    row.append(inputCell(index, "firm", "Firm", "text"),
+               inputCell(index, "workers", "Workers", "number"),
+               inputCell(index, "output", "Planes", "number"), actions);
+    return row;
+  }));
+}
+
+function drawChart() {
+  const chart = byId("chart");
+  const points = chartPoints(rows);
+  const workers = points.map(point => point.workers);
+  const outputs = points.map(point => point.output);
+  const left = 78, right = 675, top = 26, bottom = 435;
+  const minWorkers = Math.min(0, ...workers), maxWorkers = Math.ceil(Math.max(4, ...workers) * 1.2);
+  const minOutput = Math.min(0, ...outputs), maxOutput = Math.ceil(Math.max(4, ...outputs) * 1.2);
+  const x = value => left + (value - minWorkers) / (maxWorkers - minWorkers) * (right - left);
+  const y = value => bottom - (value - minOutput) / (maxOutput - minOutput) * (bottom - top);
+  const layer = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  function add(tag, attributes, label = "") {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    node.textContent = label;
+    layer.append(node);
+  }
+  for (let i = 0; i <= 5; i++) {
+    const xv = minWorkers + (maxWorkers - minWorkers) * i / 5;
+    const yv = minOutput + (maxOutput - minOutput) * i / 5;
+    add("line", { x1: x(xv), y1: top, x2: x(xv), y2: bottom, class: "grid" });
+    add("line", { x1: left, y1: y(yv), x2: right, y2: y(yv), class: "grid" });
+    add("text", { x: x(xv), y: bottom + 22, class: "label", "text-anchor": "middle" }, xv.toFixed(1));
+    add("text", { x: left - 10, y: y(yv) + 4, class: "label", "text-anchor": "end" }, yv.toFixed(1));
+  }
+  add("line", { x1: left, y1: bottom, x2: right, y2: bottom, class: "axis", "stroke-width": 2 });
+  add("line", { x1: left, y1: top, x2: left, y2: bottom, class: "axis", "stroke-width": 2 });
+  add("text", { x: (left + right) / 2, y: bottom + 46, class: "label", "text-anchor": "middle" }, "Workers");
+  add("text", { x: left, y: top - 9, class: "label" }, "Planes produced");
+  if (!points.length) {
+    add("text", { x: (left + right) / 2, y: (top + bottom) / 2, class: "label", "text-anchor": "middle" },
+        "Enter output values to see the chart.");
+  }
+  const firmColors = new Map();
+  for (const point of points) {
+    if (!firmColors.has(point.firm)) firmColors.set(point.firm, colors[firmColors.size % colors.length]);
+    const color = firmColors.get(point.firm);
+    add("circle", { cx: x(point.workers), cy: y(point.output), r: 8, fill: color, stroke: "#fff", "stroke-width": 2 });
+    add("text", { x: x(point.workers) + 12, y: y(point.output) - 7, fill: color,
+                  "font-size": 13, "font-weight": 800 }, point.firm);
+  }
+  const oldLayer = chart.querySelector("g");
+  if (oldLayer) oldLayer.replaceWith(layer);
+  else chart.append(layer);
+}
+
+function render(message) {
+  drawTable();
+  drawChart();
+  save(message);
+}
+
+byId("add").addEventListener("click", () => {
+  rows.push({ firm: "", workers: "", output: "" });
+  render("Added a row.");
+  byId("rows").lastElementChild.querySelector("input").focus();
+});
+byId("reset").addEventListener("click", () => {
+  rows = normalizeRows(INITIAL_ROWS);
+  render("Reset to three firms.");
+});
+byId("download").addEventListener("click", () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([airplanesCsv(rows)], { type: "text/csv" }));
+  link.download = "airplane-production.csv";
+  link.click();
+  URL.revokeObjectURL(link.href);
+  byId("status").textContent = "Downloaded CSV.";
+});
+render("Ready. Data is stored only in this browser.");
+</script>
+</body>
+</html>

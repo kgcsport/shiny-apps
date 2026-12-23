@@ -15,6 +15,7 @@ services:
       # The page code comes from this checkout, the app code from the image:
       # keep the checkout at the commit the image was built from.
       - ./student-lite:/srv/student-lite:ro
+      - ./lightweight-apps/public:/srv/lightweight-apps/public:ro
       - ./appdata:/srv/shiny-server/appdata
     env_file: .env
     environment:

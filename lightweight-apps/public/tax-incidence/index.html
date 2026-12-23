@@ -1,6 +1,163 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tax Incidence Explorer — Preview</title><link rel="stylesheet" href="/styles.css"></head>
-<body><main class="app"><header><p class="eyebrow">Lightweight preview</p><h1>Tax Incidence Explorer</h1><p>Adjust slopes and the per-unit tax. No-tax equilibrium remains Q*=6 and P*=$8.</p></header><section class="layout"><aside class="panel"><div class="control"><label for="demand">Demand slope <output id="demand-value">1.0</output></label><input id="demand" type="range" min="0.1" max="5" step="0.1" value="1"></div><div class="control"><label for="supply">Supply slope <output id="supply-value">1.0</output></label><input id="supply" type="range" min="0.1" max="5" step="0.1" value="1"></div><div class="control"><label for="tax">Tax per unit <output id="tax-value">$4.0</output></label><input id="tax" type="range" min="0" max="10" step="0.5" value="4"></div><div class="results" id="results" aria-live="polite"></div><div class="button-row"><button class="button" id="download">Download current values (CSV)</button></div></aside><section class="panel chart-panel"><svg id="chart" class="chart" viewBox="0 0 720 500" role="img" aria-labelledby="chart-title chart-description"><title id="chart-title">Tax incidence supply and demand diagram</title><desc id="chart-description">Interactive supply, demand, tax wedge, revenue, and deadweight-loss diagram.</desc></svg></section></section></main>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tax Incidence Explorer</title>
+  <link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+<main class="app">
+  <header>
+    <h1>Tax Incidence Explorer</h1>
+    <p>Adjust the demand slope, supply slope and tax. The no-tax equilibrium stays at Q* = 6 and P* = $8.</p>
+  </header>
+  <div class="layout">
+    <aside class="panel">
+      <div class="control">
+        <label for="demand">Demand slope <output id="demand-value">1.0</output></label>
+        <input id="demand" type="range" min="0.1" max="5" step="0.1" value="1">
+      </div>
+      <div class="control">
+        <label for="supply">Supply slope <output id="supply-value">1.0</output></label>
+        <input id="supply" type="range" min="0.1" max="5" step="0.1" value="1">
+      </div>
+      <div class="control">
+        <label for="tax">Tax per unit <output id="tax-value">$4.00</output></label>
+        <input id="tax" type="range" min="0" max="10" step="0.5" value="4">
+      </div>
+      <div class="results" id="results" aria-live="polite"></div>
+      <div class="button-row">
+        <button class="button" id="download" type="button">Download current values (CSV)</button>
+      </div>
+    </aside>
+    <section class="panel chart-panel" aria-label="Supply and demand chart">
+      <svg id="chart" class="chart" viewBox="0 0 720 500" role="img" aria-labelledby="chart-title chart-description">
+        <title id="chart-title">Tax incidence supply and demand diagram</title>
+        <desc id="chart-description">Supply, demand, the tax wedge, tax revenue and deadweight loss.</desc>
+      </svg>
+      <ul class="chart-legend" aria-label="Shaded areas">
+        <li><span class="swatch consumer"></span>Consumer surplus</li>
+        <li><span class="swatch producer"></span>Producer surplus</li>
+        <li><span class="swatch revenue"></span>Tax revenue</li>
+        <li><span class="swatch loss"></span>Deadweight loss</li>
+      </ul>
+    </section>
+  </div>
+</main>
 <script type="module">
-import {calculateTaxIncidence,taxIncidenceCsv} from "/modules/tax-incidence.js";const $=id=>document.getElementById(id),s=$("chart"),N="http://www.w3.org/2000/svg",D={w:720,h:500,l:76,r:26,t:26,b:66,q:12,p:24},x=q=>D.l+q/D.q*(D.w-D.l-D.r),y=p=>D.t+(1-p/D.p)*(D.h-D.t-D.b),money=n=>`$${n.toFixed(2)}`;const add=(tag,a={},text="")=>{const e=document.createElementNS(N,tag);Object.entries(a).forEach(([k,v])=>e.setAttribute(k,v));e.textContent=text;s.append(e)},read=()=>({demandSlope:+$("demand").value,supplySlope:+$("supply").value,tax:+$("tax").value});function path(f,lo,hi){return Array.from({length:121},(_,i)=>{const q=lo+(hi-lo)*i/120;return`${i?"L":"M"}${x(q)} ${y(f(q))}`}).join(" ")}function render(){const v=calculateTaxIncidence(read());$("demand-value").value=v.b.toFixed(1);$("supply-value").value=v.d.toFixed(1);$("tax-value").value=`$${v.tax.toFixed(1)}`;s.replaceChildren();for(let q=0;q<=12;q+=2){add("line",{x1:x(q),y1:y(0),x2:x(q),y2:y(24),class:"grid"});add("text",{x:x(q),y:y(0)+22,class:"label","text-anchor":"middle"},q)}for(let p=0;p<=24;p+=4){add("line",{x1:x(0),y1:y(p),x2:x(12),y2:y(p),class:"grid"});add("text",{x:x(0)-10,y:y(p)+4,class:"label","text-anchor":"end"},p)}if(v.tax&&v.qTax){add("polygon",{points:`${x(0)},${y(v.buyerPrice)} ${x(0)},${y(v.sellerPrice)} ${x(v.qTax)},${y(v.sellerPrice)} ${x(v.qTax)},${y(v.buyerPrice)}`,fill:"#e5b84b",opacity:".55"});if(v.qTax<v.qStar)add("polygon",{points:`${x(v.qTax)},${y(v.sellerPrice)} ${x(v.qTax)},${y(v.buyerPrice)} ${x(v.qStar)},${y(v.pStar)}`,fill:"#b5445b",opacity:".62"});add("line",{x1:x(0),y1:y(v.buyerPrice),x2:x(v.qTax),y2:y(v.buyerPrice),class:"tax"});add("line",{x1:x(0),y1:y(v.sellerPrice),x2:x(v.qTax),y2:y(v.sellerPrice),class:"tax"})}add("path",{d:path(q=>v.a-v.b*q,0,Math.min(12,v.a/v.b)),fill:"none",class:"demand","stroke-width":"3"});add("path",{d:path(q=>v.c+v.d*q,Math.max(0,-v.c/v.d),12),fill:"none",class:"supply","stroke-width":"3"});add("line",{x1:x(0),y1:y(8),x2:x(6),y2:y(8),class:"reference"});add("line",{x1:x(6),y1:y(0),x2:x(6),y2:y(8),class:"reference"});add("line",{x1:x(0),y1:y(0),x2:x(12),y2:y(0),class:"axis","stroke-width":"2"});add("line",{x1:x(0),y1:y(0),x2:x(0),y2:y(24),class:"axis","stroke-width":"2"});add("text",{x:x(6),y:D.h-16,class:"label","text-anchor":"middle"},"Quantity");const rows=[["No-tax equilibrium","Q* = 6.00, P* = $8.00"],["After tax",`Q = ${v.qTax.toFixed(2)}`],["Buyer price",`${money(v.buyerPrice)} (+${money(v.buyerBurden)})","buyer"],["Seller price",`${money(v.sellerPrice)} (-${money(v.sellerBurden)})","seller"],["Buyer burden",`${(v.buyerShare*100).toFixed(0)}%`,`buyer`],["Seller burden",`${(v.sellerShare*100).toFixed(0)}%`,`seller`],["Tax revenue",money(v.revenue)],["Deadweight loss",money(v.deadweightLoss),"danger"]];$("results").replaceChildren(Object.assign(document.createElement("h2"),{textContent:"Results"}),...rows.map(([a,b,c=""])=>{const r=document.createElement("div");r.className="result-row";const k=document.createElement("span"),z=document.createElement("strong");k.textContent=a;z.className=c;z.textContent=b;r.append(k,z);return r}))}function download(){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([taxIncidenceCsv(read())],{type:"text/csv"}));a.download="tax-incidence-current-values.csv";a.click();URL.revokeObjectURL(a.href)}["demand","supply","tax"].forEach(id=>$(id).addEventListener("input",render));$("download").onclick=download;render();
-</script></body></html>
+import { calculateTaxIncidence, taxIncidenceCsv } from "../modules/tax-incidence.js";
+
+const byId = id => document.getElementById(id);
+const chart = byId("chart");
+const money = value => `$${value.toFixed(2)}`;
+const read = () => ({
+  demandSlope: byId("demand").valueAsNumber,
+  supplySlope: byId("supply").valueAsNumber,
+  tax: byId("tax").valueAsNumber
+});
+
+function drawChart(market) {
+  const left = 76, right = 694, top = 28, bottom = 430;
+  const priceStep = Math.ceil(Math.max(18, market.a, market.buyerPrice, market.c + market.d * 12) / 6);
+  const maxPrice = 6 * priceStep;
+  const x = quantity => left + quantity / 12 * (right - left);
+  const y = price => bottom - price / maxPrice * (bottom - top);
+  const drawing = document.createDocumentFragment();
+  function add(tag, attributes, label = "") {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    node.textContent = label;
+    drawing.append(node);
+  }
+  function line(q1, p1, q2, p2, className, width = 1) {
+    add("line", { x1: x(q1), y1: y(p1), x2: x(q2), y2: y(p2), class: className, "stroke-width": width });
+  }
+  function area(points, fill) {
+    add("polygon", { points: points.map(([q, p]) => `${x(q)},${y(p)}`).join(" "), fill, opacity: 0.48 });
+  }
+  for (let i = 0; i <= 6; i++) {
+    const quantity = 2 * i, price = priceStep * i;
+    line(quantity, 0, quantity, maxPrice, "grid");
+    line(0, price, 12, price, "grid");
+    add("text", { x: x(quantity), y: bottom + 22, class: "label", "text-anchor": "middle" }, quantity);
+    add("text", { x: left - 10, y: y(price) + 4, class: "label", "text-anchor": "end" }, price);
+  }
+
+  const { qStar, pStar, qTax, buyerPrice, sellerPrice, a, b, c, d } = market;
+  const supplyStart = Math.max(0, -c / d);
+  const demandEnd = Math.min(12, a / b);
+  // Clip welfare areas at the chart's zero-price axis.
+  const plotSellerPrice = Math.max(0, sellerPrice);
+  if (qTax > 0) {
+    area([[0, a], [0, buyerPrice], [qTax, buyerPrice]], "#78abd0");
+    area([[supplyStart, Math.max(0, c)], [supplyStart, plotSellerPrice], [qTax, plotSellerPrice]], "#75ad83");
+    if (market.tax > 0) area([[0, plotSellerPrice], [0, buyerPrice], [qTax, buyerPrice], [qTax, plotSellerPrice]], "#e5b84b");
+  }
+  if (qTax < qStar) area([[qTax, plotSellerPrice], [qTax, buyerPrice], [qStar, pStar]], "#b5445b");
+  line(0, pStar, qStar, pStar, "reference");
+  line(qStar, 0, qStar, pStar, "reference");
+  if (market.tax > 0) line(qTax, 0, qTax, buyerPrice, "tax");
+  line(0, a, demandEnd, a - b * demandEnd, "demand", 3);
+  line(supplyStart, Math.max(0, c), 12, c + d * 12, "supply", 3);
+  line(0, 0, 12, 0, "axis", 2);
+  line(0, 0, 0, maxPrice, "axis", 2);
+
+  add("text", { x: left, y: top - 10, class: "label" }, "Price ($)");
+  add("text", { x: x(6), y: bottom + 45, class: "label", "text-anchor": "middle" }, "Quantity");
+  const demandLabel = demandEnd - 0.25;
+  add("text", { x: x(demandLabel), y: y(a - b * demandLabel) - 10, class: "curve-label buyer",
+                fill: "currentColor", "text-anchor": "end" }, "Demand");
+  add("text", { x: right - 4, y: y(c + d * 12) + 20, class: "curve-label seller",
+                fill: "currentColor", "text-anchor": "end" }, "Supply");
+  const oldLayers = chart.querySelector("g");
+  const layer = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  layer.append(drawing);
+  if (oldLayers) oldLayers.replaceWith(layer);
+  else chart.append(layer);
+}
+
+function render() {
+  const market = calculateTaxIncidence(read());
+  byId("demand-value").value = market.b.toFixed(1);
+  byId("supply-value").value = market.d.toFixed(1);
+  byId("tax-value").value = money(market.tax);
+  const { buyerPercent } = market;
+  const rows = [
+    ["No-tax equilibrium", "Q* = 6.00, P* = $8.00"],
+    ["After tax", `Q = ${market.qTax.toFixed(2)}`],
+    ["Buyer price", `${money(market.buyerPrice)} (+${money(market.buyerBurden)})`, "buyer"],
+    ["Seller price", `${money(market.sellerPrice)} (−${money(market.sellerBurden)})`, "seller"],
+    ["Buyer burden", `${buyerPercent}%`, "buyer"],
+    ["Seller burden", `${100 - buyerPercent}%`, "seller"],
+    ["Tax revenue", money(market.revenue)],
+    ["Deadweight loss", money(market.deadweightLoss), "danger"]
+  ];
+  const title = document.createElement("h2");
+  title.textContent = "Results";
+  byId("results").replaceChildren(title, ...rows.map(([label, value, color = ""]) => {
+    const row = document.createElement("div");
+    row.className = "result-row";
+    const term = document.createElement("span");
+    term.textContent = label;
+    const result = document.createElement("strong");
+    result.className = color;
+    result.textContent = value;
+    row.append(term, result);
+    return row;
+  }));
+  drawChart(market);
+}
+
+for (const id of ["demand", "supply", "tax"]) byId(id).addEventListener("input", render);
+byId("download").addEventListener("click", () => {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([taxIncidenceCsv(read())], { type: "text/csv" }));
+  link.download = "tax-incidence-current-values.csv";
+  link.click();
+  URL.revokeObjectURL(link.href);
+});
+render();
+</script>
+</body>
+</html>

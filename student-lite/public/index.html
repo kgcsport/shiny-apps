@@ -399,8 +399,13 @@
   }
   function act(path, body, name) {
     var box = $(name + '-body');
+    if (name === 'games') gameVersion++;
     return api('POST', path, body).then(function (res) { return res.json(); }).then(function (out) {
       var data = out[name];
+      if (name === 'games' || name === 'quiz') {
+        if (data) loaded[name] = JSON.stringify(data);
+        if (name === 'games' && out.ok) riskDraft = null;
+      }
       if (data) { box.textContent = ''; pages[name].render(data, box); }
       var words = out.message || out.error || '';
       if (words) { var note = el('p', { 'class': 'status ' + (out.ok ? 'open' : 'closed'), role: 'status' }, words); box.insertBefore(note, box.firstChild); note.scrollIntoView({ block: 'nearest' }); }
@@ -497,6 +502,7 @@
     form.addEventListener('submit', function (event) { event.preventDefault(); act('api/quiz-name', { name: name.value, q: myQ }, 'quiz'); });
   }
 
+  var riskDraft = null, gameSaving = false, gameVersion = 0;
   function renderGames(data, box) {
     function entry(card, item, live) {
       add(add(card, 'p'), 'strong', {}, item.label);
@@ -504,6 +510,42 @@
       if (item.view) add(add(card, 'p'), 'button', { type: 'button', 'data-view': item.view }, 'Play here');
       else if (item.url) add(add(card, 'p'), 'a', { href: item.url, target: '_blank', rel: 'noopener' }, live ? 'Play now' : 'Open');
       else add(card, 'p', { 'class': 'sub' }, 'Opens when your instructor starts it.');
+    }
+    function riskInsurance(card, risk, item) {
+      add(add(card, 'p'), 'strong', {}, 'Risk & Insurance');
+      if (!risk.round) { add(card, 'p', { 'class': 'sub' }, 'Your instructor has not created a round.'); return; }
+      add(card, 'p', {}, 'Round ' + risk.round + ' · ' + risk.status.toUpperCase());
+      add(card, 'p', {}, 'Starting balance ' + points(risk.balance) + ' tokens · Chance of loss ' + points(100 * risk.probability) + '%');
+      add(card, 'p', {}, 'The loss is ' + risk.loss_rule + ' (up to your balance). You could lose ' + points(risk.loss) + ' tokens.');
+      add(card, 'p', {}, 'Full insurance costs ' + points(risk.premium) + ' tokens, paid whether or not a loss occurs. You buy it if your maximum is at least the price.');
+      if (risk.mine) add(card, 'p', { 'class': 'status open' },
+        risk.mine.purchased ? 'Saved: insured at ' + points(risk.mine.premium) + ' tokens.' : 'Saved: uninsured at this price.');
+      if (risk.status === 'open') {
+        var form = add(card, 'form', { 'class': 'pay' });
+        var label = add(form, 'label', {}, 'Highest premium you would pay ');
+        var value = riskDraft && riskDraft.round === risk.round ? riskDraft.value : (risk.mine ? risk.mine.max_premium : risk.premium);
+        var bid = add(label, 'input', { type: 'number', required: '', min: '0', max: risk.loss, step: '0.01', value: value });
+        var save = add(form, 'button', { type: 'submit' }, 'Save choice');
+        bid.addEventListener('input', function () { riskDraft = { round: risk.round, value: bid.value }; });
+        form.addEventListener('submit', function (event) {
+          event.preventDefault();
+          if (gameSaving) return;
+          gameSaving = true;
+          save.disabled = true;
+          act('api/risk-insurance', { round: risk.round, max_premium: bid.valueAsNumber }, 'games').then(function () {
+            gameSaving = false;
+            save.disabled = false;
+          });
+        });
+      } else {
+        riskDraft = null;
+        if (risk.status === 'revealed') {
+          var result = risk.outcome;
+          add(card, 'p', {}, result ? (result.shocked ? 'Bad state: loss occurred.' : 'Good state: no loss.') : 'No outcome was recorded for you.');
+          if (result) add(card, 'p', {}, 'Net token change: ' + points(result.net_change) + ' · Round-end balance: ' + points(result.end_balance));
+        } else add(card, 'p', { 'class': 'sub' }, 'Choices are closed. Results have not yet been revealed.');
+      }
+      add(add(card, 'p'), 'a', { href: item.results, target: '_blank', rel: 'noopener' }, 'Explore class results');
     }
     function priceWar(card, pw) {
       add(add(card, 'p'), 'strong', {}, 'Price War');
@@ -528,7 +570,12 @@
     }
     var now = data.games.filter(function (g) { return g.live; });
     var card = section(box, 'Live now');
-    if (now.length) now.forEach(function (g) { if (g.here && data.price_war) priceWar(card, data.price_war); else entry(card, g, true); });
+    if (!data.risk_insurance) riskDraft = null;
+    if (now.length) now.forEach(function (g) {
+      if (g.here && data.price_war) priceWar(card, data.price_war);
+      else if (g.here && data.risk_insurance) riskInsurance(card, data.risk_insurance, g);
+      else entry(card, g, true);
+    });
     else add(card, 'p', { 'class': 'sub' }, 'No game is running for your class.');
     card = section(box, 'Games');
     data.games.filter(function (g) { return !g.live; }).forEach(function (g) { entry(card, g, false); });
@@ -733,12 +780,22 @@
   function load(name) {
     var box = $(name + '-body');
     if (!loaded[name]) box.textContent = 'Loading…';
+    var version = gameVersion;
     var path = typeof pages[name].path === 'function' ? pages[name].path() : pages[name].path;
     return api('GET', path).then(function (res) {
       if (res.status === 401) { show('login'); return; }
       if (!res.ok) throw new Error('The server answered ' + res.status + '.');
-      return res.json().then(function (data) { box.textContent = ''; pages[name].render(data, box); loaded[name] = true; });
-    }).catch(function (err) { box.textContent = 'This page could not load. ' + (err && err.message ? err.message : ''); });
+      return res.json().then(function (data) {
+        var livePage = name === 'games' || name === 'quiz';
+        var snapshot = livePage ? JSON.stringify(data) : true;
+        // The database counter also changes when other classes and features write.
+        if (livePage && snapshot === loaded[name]) return;
+        if (name === 'games' && (gameSaving || version !== gameVersion)) return;
+        box.textContent = '';
+        pages[name].render(data, box);
+        loaded[name] = snapshot;
+      });
+    }).catch(function (err) { delete loaded[name]; box.textContent = 'This page could not load. ' + (err && err.message ? err.message : ''); });
   }
   function open(name) {
     active = name;
@@ -796,15 +853,19 @@
       // live so a game the instructor starts appears without a reload.
       var fund = active === 'questions' && liveFund, games = active === 'games' || active === 'quiz';
       if (document.hidden || $('app').hidden || (active !== 'today' && !fund && !games) || asking) return;
+      if (active === 'games' && gameSaving) return;
+      if (active === 'quiz' && document.activeElement && document.activeElement.id === 'quiz-name') return;
       if (!fund && !games && Date.now() - lastFull > 30000) { refresh(); return; }
       asking = true;
+      var view = active;
       api('GET', 'api/changed').then(function (res) { return res.ok ? res.json() : null; }).then(function (body) {
-        if (!body || body.v === stamp) return;
-        var first = stamp === null; stamp = body.v;
-        if (first) return;
+        if (!body || body.v === stamp || active !== view || document.hidden || $('app').hidden) return;
+        if (view === 'games' && gameSaving) return;
+        if (view === 'quiz' && document.activeElement && document.activeElement.id === 'quiz-name') return;
+        stamp = body.v;
         // A game starting or stopping; a quiz question moving on or being revealed.
         // Never over a leaderboard name being typed.
-        if (games) { if (document.activeElement && document.activeElement.id === 'quiz-name') return; return load(active); }
+        if (games) return load(view);
         if (!fund) return refresh();
         var typing = Array.prototype.some.call($('questions-body').querySelectorAll('input'), function (input) { return input.value !== ''; });
         if (!typing && active === 'questions') return load('questions');
@@ -828,7 +889,7 @@
   });
   $('logout').addEventListener('click', function () {
     api('POST', 'api/logout', {}).then(function () {
-      etag = null; current = null; dirty = false; loaded = {};
+      etag = null; current = null; dirty = false; loaded = {}; riskDraft = null; gameVersion++;
       Object.keys(pages).forEach(function (name) { $(name + '-body').textContent = ''; });
       open('today'); show('login');
     });

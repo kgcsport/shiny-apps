@@ -139,3 +139,13 @@ Shiny default it must meet all of these:
    page.
 3. Classroom-test that preview alongside the current Shiny route before
    starting the shared-room migration.
+
+## Student Lite integration
+
+- [x] Link the Tax Incidence and Airplanes pilots from Student Lite's Games
+  catalog. Both deployments use the same HTML, style sheet and calculation
+  modules. Airplanes edits stay in the browser and can be exported as CSV.
+- [x] Verify both activities in phone-sized Chromium, including slider
+  response, multi-character table input, CSV download and reload recovery.
+- [ ] Verify Safari/iOS and projection, then run both activities during a
+  class with their Shiny routes available.

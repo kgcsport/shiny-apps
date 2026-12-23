@@ -10,11 +10,15 @@ export function calculateTaxIncidence({ demandSlope, supplySlope, tax }) {
   const qTax = Math.max(0, (a - c - t) / (b + d));
   const sellerPrice = c + d * qTax;
   const buyerPrice = sellerPrice + t;
-  const buyerBurden = buyerPrice - pStar;
-  const sellerBurden = pStar - sellerPrice;
+  const buyerBurden = t * b / (b + d);
+  const sellerBurden = t * d / (b + d);
+  const percent = 100 * b / (b + d);
+  const lower = Math.floor(percent);
+  // Match R's round-to-even display for exact half percentages.
+  const buyerPercent = percent - lower === 0.5 && lower % 2 === 0 ? lower : Math.round(percent);
   return {
     a, b, c, d, tax:t, qStar, pStar, qTax, buyerPrice, sellerPrice,
-    buyerBurden, sellerBurden, buyerShare: b / (b + d), sellerShare: d / (b + d),
+    buyerBurden, sellerBurden, buyerPercent, buyerShare: b / (b + d), sellerShare: d / (b + d),
     revenue: t * qTax, deadweightLoss: 0.5 * t * (qStar - qTax)
   };
 }

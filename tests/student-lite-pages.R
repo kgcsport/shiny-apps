@@ -489,7 +489,61 @@ run("INSERT INTO scope_arcade_state(scope_key,active_game,updated_at) VALUES(?,?
 run("INSERT INTO scope_arcade_state(scope_key,active_game,updated_at) VALUES('other course::09','price_war',CURRENT_TIMESTAMP);")
 started <- get("/api/games", "ben@test.edu")$json
 stopifnot(identical(started$live, "club-insurance-game"), isTRUE(by_id(started, "club-insurance-game")$live), !isTRUE(by_id(started, "price_war")$live),
-          grepl("^/club-insurance-game/\\?course=.+&section=.+", by_id(started, "club-insurance-game")$url))
+          isTRUE(by_id(started, "club-insurance-game")$here), is.null(started$risk_insurance$round),
+          grepl("^/club-insurance-game/[?]course=.+&section=.+&view=results$", by_id(started, "club-insurance-game")$results))
+
+# The browser-only games mount under Student Lite and leave class state alone.
+stopifnot(identical(by_id(quiet, "airplanes-game")$url, "activities/airplanes-game/"),
+          any(names_of(quiet$demos, "url") == "activities/tax-incidence/"))
+for (id in c("airplanes-game", "tax-incidence")) {
+  html <- get(paste0("/activities/", id, "/"))
+  js <- get(paste0("/activities/modules/", id, ".js"))
+  stopifnot(html$status == 200L, grepl(paste0("../modules/", id, ".js"), html$body, fixed = TRUE),
+            js$status == 200L, grepl("^text/javascript", js$headers[["Content-Type"]]))
+}
+stopifnot(get("/activities/styles.css")$status == 200L,
+          get("/activities/../server.R")$status == 404L)
+
+# Risk & Insurance uses the same game tables as Shiny. Own choices and outcomes
+# are available at the correct phase without exposing a classmate's rows.
+save_risk <- function(premium, uid = "ben@test.edu", round = 1)
+  post("/api/risk-insurance", list(round = round, max_premium = premium), uid)
+risk_view <- function(uid = "ben@test.edu") get("/api/games", uid)$json$risk_insurance
+stopifnot(save_risk(1)$status == 409L, save_risk(1, uid = "prof@test.edu")$status == 401L)
+run("INSERT INTO risk_insurance_rounds(course,section,round,status,loss_type,loss_value,probability,premium_rate)
+     VALUES('ECON 101','01',1,'open','fixed',4,0.5,0.5);")
+stopifnot(risk_view()$loss == 4, risk_view()$premium == 2, is.null(risk_view()$mine),
+          save_risk(5)$status == 409L, save_risk(1, round = 2)$status == 409L)
+before <- contents()
+stopifnot(save_risk(2)$status == 200L, risk_view()$mine$purchased,
+          save_risk(1)$status == 200L, !risk_view()$mine$purchased,
+          save_risk(1)$status == 200L, save_risk(0, uid = "ana@test.edu")$status == 200L,
+          identical(before[["token_ledger"]], contents()[["token_ledger"]]))
+choices <- hub$db_query("SELECT user_id,starting_balance,posted_premium,max_premium,purchased
+                         FROM risk_insurance_choices ORDER BY user_id;")
+stopifnot(nrow(choices) == 2L, choices$starting_balance[2] == risk_view()$balance, choices$max_premium[2] == 1,
+          choices$posted_premium[2] == 2, choices$purchased[2] == 0L)
+run("CREATE TRIGGER fail_risk_choice BEFORE UPDATE ON risk_insurance_choices
+     BEGIN SELECT RAISE(ABORT, 'fixture risk write failure'); END;")
+stopifnot(save_risk(2)$status == 500L, risk_view()$mine$max_premium == 1)
+run("DROP TRIGGER fail_risk_choice;")
+stopifnot(save_risk(1)$status == 200L)
+run("UPDATE users SET section='02' WHERE user_id='ana@test.edu';")
+stopifnot(is.null(risk_view("ana@test.edu")), save_risk(1, uid = "ana@test.edu")$status == 409L)
+run("UPDATE users SET course='ECON 102',section='01' WHERE user_id='ana@test.edu';")
+run("INSERT INTO scope_arcade_state(scope_key,active_game) VALUES('econ 102::01','club-insurance-game');")
+stopifnot(is.null(risk_view("ana@test.edu")$round), save_risk(1, uid = "ana@test.edu")$status == 409L)
+run("UPDATE users SET course='ECON 101' WHERE user_id='ana@test.edu';")
+run("UPDATE risk_insurance_rounds SET status='closed';")
+stopifnot(save_risk(3)$status == 409L)
+run("INSERT INTO risk_insurance_outcomes(course,section,round,user_id,shocked,net_change,end_balance)
+     VALUES('ECON 101','01',1,'ben@test.edu',1,-4,73),('ECON 101','01',1,'ana@test.edu',0,0,3);")
+run("UPDATE risk_insurance_rounds SET status='settled';")
+ledger("ben@test.edu", -4, 0, "Risk & Insurance settlement")
+stopifnot(is.null(risk_view()$outcome), risk_view()$balance == choices$starting_balance[2])
+run("UPDATE risk_insurance_rounds SET status='revealed';")
+stopifnot(risk_view()$outcome$net_change == -4, risk_view()$outcome$end_balance == 73,
+          !grepl("ana@test.edu", get("/api/games", "ben@test.edu")$body, fixed = TRUE))
 run("UPDATE scope_arcade_state SET active_game='voting_lab' WHERE scope_key=?;", list(scope_key))
 stopifnot(identical(by_id(get("/api/games", "ben@test.edu")$json, "voting_lab")$url, "/class-job-market/"))
 # Price War is played on the fast page while it is live: one choice per

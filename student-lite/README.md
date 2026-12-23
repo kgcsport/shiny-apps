@@ -102,11 +102,17 @@ seconds anyway for what changes with the clock.
 Measured locally on test data (2026-12-03): 4 to 33 ms per request; memory
 settles at about 174 MB and stays flat over 4,000 requests.
 
-- **Games** (`GET /api/games`): the game catalog, the game the instructor has
-  started for the class (shown within a second), and links. The games
-  themselves are still separate Shiny apps, except Price War, which is played
-  on this page while it is live (`POST /api/price-war`; rules in
-  `apps/_shared/price_war.R`, shared with the Price War app).
+- **Games** (`GET /api/games`) shows the class's active game. Students can play
+  live Price War and Risk & Insurance directly on the Games tab. Insurance
+  choices use the same validation and SQLite rows as the Shiny game
+  (`POST /api/risk-insurance`). Instructors run and settle rounds in Shiny,
+  and students see their own outcome after reveal. The class results explorer
+  opens in Shiny.
+- **Airplanes and Tax Incidence** open browser activities under
+  `/student-lite/activities/`. These pages use the same assets as the
+  lightweight Worker and make no server calls during play. Airplanes keeps
+  its table in the current browser and supports CSV export. The other linked
+  games and demos open their existing apps.
 - **Quiz** (`GET /api/quiz`, `POST /api/quiz-answer`, `POST /api/quiz-name`):
   Review Quiz for students. It follows the instructor's question and reveal
   within a second. The answer key is sent only once the answer is shown. The
@@ -129,26 +135,25 @@ extension purchase or refund waits on the assignment portal, up to 12 seconds
 if it hangs, and this service answers nobody else meanwhile. Exam questions updates
 within a second while a question is being funded.
 
-## What it does not do
+## Course coverage
 
-- For students: the policy brief stays in the Shiny app (by decision). Games are
-  listed and linked here but each still runs as its own Shiny app.
+- The policy brief opens in the Shiny app.
 - Students enrolled in more than one course see their primary course only.
 
 ## To put it in front of a class
 
 1. Run the `student-lite` service next to the Shiny container, with the same
    image, the same data volume, and the same Google environment variables
-   (`docker-compose.student-lite.yml` is an untested sketch; set
-   `LITE_SECURE_COOKIE=1`).
+   (set `LITE_SECURE_COOKIE=1` behind HTTPS).
 2. Deploy this branch's `nginx.conf` (adds the `/student-lite/` route).
 3. Rebuild and deploy the demo-kit image, which hosts the Google login relay,
    so it accepts `/student-lite/` as a place to return to.
 4. Send students to `https://<shiny domain>/student-lite/`.
 
-Not verified: a real Google sign-in end to end, and the Docker and nginx
-pieces. Verified in a browser: a session issued the way the relay issues one
-opens the page with no further sign-in, under the `/student-lite/` path.
+Isolated Docker staging verified the nginx route with a seeded shared session
+cookie. Through `/student-lite/`, a student played Risk & Insurance while
+the instructor opened, closed, settled and revealed the round in Shiny. The
+same staging run exercised the Airplanes and Tax Incidence links.
 
 ## Run it
 
@@ -166,14 +171,14 @@ Settings, all optional environment variables:
 | `LITE_HUB_APP` | found automatically | Path to `class-job-market/app.R` |
 | `CONNECT_CONTENT_DIR` | as for the Shiny app | Where the database lives |
 
-`docker-compose.student-lite.yml` is an untested sketch of running it beside
-the staging stack.
+`docker-compose.student-lite.yml` runs Student Lite beside the staging stack
+and mounts the browser activity assets from the same checkout.
 
 ## Production
 
 `docker-compose.student-lite.prod.yml` runs it beside the production stack, on
 the production database, reachable only through the `/student-lite/` route
-already in `nginx.conf`. It has not yet been run in Docker.
+already in `nginx.conf`.
 
 ```
 git checkout <the commit the promoted image was built from>
@@ -181,13 +186,17 @@ scripts/reclaim.sh lite        # start or update, and reload nginx
 scripts/reclaim.sh lite-down   # stop; the route then shows the maintenance page
 ```
 
-The page code is read from the checkout and the app code from the image, so
-the two must be the same commit.
+The page code and browser activities are read from the checkout. The hub and
+the Risk & Insurance rules are read from the image. Use the same revision for
+the checkout and the image.
 
 ## Tests
 
 ```
 Rscript tests/student-lite.R
+Rscript tests/student-lite-pages.R
+Rscript tests/risk-insurance-game.R
+(cd lightweight-apps && npm test)
 ```
 
 ## Measured on one machine, one user (2026-11-23)
@@ -225,3 +234,19 @@ memory saving once roughly eight students use it instead of the Shiny page,
 and a net cost if students keep both open. The Shiny process did not hand
 memory back after sessions closed in an earlier run.
 
+
+## Risk & Insurance class-size check (2026-12-23)
+
+Twelve authenticated phone-sized Chromium tabs displayed the same open round
+in each service, measured separately on a scratch database. CPU is the share
+of one core during a 20-second idle window. Both R processes had already served
+the game during the browser walkthrough.
+
+| Risk & Insurance student play | R process RSS with 12 tabs | CPU with 12 tabs |
+|---|---:|---:|
+| Student Lite | 185 MiB | 2.0% |
+| Standalone Shiny | 208 MiB | 8.4% |
+
+The benchmark measures the student route. An instructor's Shiny connection
+and the class results explorer add their own cost. Airplanes and Tax Incidence
+make no server requests during play.

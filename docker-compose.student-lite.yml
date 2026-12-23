@@ -10,6 +10,7 @@ services:
       - "127.0.0.1:${LITE_PORT:-8090}:8090"
     volumes:
       - ./student-lite:/srv/student-lite:ro
+      - ./lightweight-apps/public:/srv/lightweight-apps/public:ro
       - ./staging-appdata:/srv/shiny-server/appdata
     environment:
       CONNECT_CONTENT_DIR: /srv/shiny-server/appdata

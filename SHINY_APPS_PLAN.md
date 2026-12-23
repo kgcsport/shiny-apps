@@ -82,6 +82,8 @@ Sandbox mode is for testing the live class experience without touching student r
 
 ## Near-Term Build Priorities
 
+- [x] Serve Risk & Insurance student play, Airplanes, and Tax Incidence through Student Lite. *(2026-12-23. Risk & Insurance uses the same SQLite choice and settlement records. Airplanes and Tax Incidence run in the browser.)*
+
 - [x] Add a no-stakes Voting Lab to Class Job Market Games & Demos, with scoped roles, private ballots, explicit round states, all requested tabulators, cycle/agenda comparison, strategic replay, projector dashboard, and recoverable archive/reset. *(2026-12-01; see Voting Lab Change Contract, Decision Log, and Work Log.)*
 
 - [x] Add a reusable persistent live-word-cloud question manager for slide-embedded classroom polling. *(2026-09-13: questions are created and edited in the instructor screen, routed by stable URL key, and require no app-code or slide-source change after embedding.)*
@@ -195,6 +197,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - Verify that pending pledges and locked prices survive an archive, an empty queue, reactivation, and the eventual reveal. Check compact rows and drag ordering against the same local exam and section positions as keyboard ordering.
 
 ## Decision Log
+
+- **2026-12-23** — Add Risk & Insurance to Student Lite when it is active for the student's class. Both interfaces use the same choice validation and SQLite transaction. Instructor controls, settlement and the class results explorer use Shiny. Direct students to the browser versions of Airplanes and Tax Incidence from the Games tab, with the existing Shiny URLs available separately.
 
 - **2026-12-15** — Optimize one paid grade reweight at a time using the highest projected course grade under the existing gradebook rules and released scores. Student submissions require instructor approval. The professor can preview and apply selected revisions in the active course and sections. Bulk uses approved purchases, skips pending requests and unrevealed scores, and rechecks the preview before applying. Existing token debits carry forward.
 
@@ -712,6 +716,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-23** — Verified Risk & Insurance choices, retries, course and section isolation, write failure rollback, and the reveal gate in the R regressions. Phone-sized Chromium verified two simultaneous players, a choice saved in Student Lite appearing in Shiny, Airplanes typing and CSV recovery, and Tax Incidence controls. A local 12-student Risk & Insurance run measured 185 MiB and 2.0% of one core for Student Lite, and 208 MiB and 8.4% for standalone Shiny over 20 idle seconds. The 22 image-build suites passed. The staged browser walkthrough used image `shiny-apps-student-lite-games:local` (`630a5763717a`) with matching Student Lite files mounted behind nginx. The instructor used Shiny on desktop and the student played on a phone-sized viewport.
 
 - **2026-12-15** — Added Optimize reweighting to Shiny and Student Lite and a scoped bulk preview in Grades & Gradebook. The grade-reweight and Student Lite regression suites passed. Chromium verified the student preview and submission and applied two in-scope revisions while retaining the pending student request and the other section's weights. Staging image `class-job-market-reweight-optimizer:local` (`dc5bc789167d`).
 
@@ -1375,6 +1381,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-11-30 (Codex)** — Removed the mistaken Review Quiz short-answer tab/uploader and its test, added rich ZIP import and instructor previews to the existing Candidate Question Fund, and added an end-to-end regression for inactive review, activation, table/graph reveal, and answer-key exclusion. The original Review Quiz payout smoke and Candidate Question Fund regression still pass.
 
 ## Next actions
+
+For the next Student Lite games pass, rehearse Risk & Insurance with a class. Define how Bonus Pot's global round and section-only legacy records identify the owning course before moving its student choices into Student Lite.
 
 Release the tested grade-reweight submission, review, and optimization changes in the next coordinated Shiny and Student Lite update.
 
