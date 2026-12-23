@@ -13,6 +13,8 @@ test('preserves allowlisted course-app return paths', () => {
   assert.equal(safeShinyReturnPath('https://shiny.kylecoombs.com/review-quiz', base), '/review-quiz/');
   assert.equal(safeShinyReturnPath('/bonus-pot/', base), '/bonus-pot/');
   assert.equal(safeShinyReturnPath('https://shiny.kylecoombs.com/bonus-pot', base), '/bonus-pot/');
+  assert.equal(safeShinyReturnPath('/prisoners-dilemma/', base), '/prisoners-dilemma/');
+  assert.equal(safeShinyReturnPath('https://example.com/prisoners-dilemma/', base), '/class-job-market/');
   assert.equal(safeShinyReturnPath('/student-lite/', base), '/student-lite/');
   assert.equal(safeShinyReturnPath('https://shiny.kylecoombs.com/student-lite', base), '/student-lite/');
 });

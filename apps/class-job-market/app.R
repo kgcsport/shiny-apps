@@ -809,6 +809,9 @@ source(file.path(dirname(shared_sqlite), "assignment_extensions.R"), local = TRU
 # Price War's tables and student moves, so the fast student page can play it.
 source(file.path(dirname(shared_sqlite), "price_war.R"), local = TRUE)
 price_war_schema(db_exec)
+price_war_schema(function(sql) db_exec(coordination_sql(sql, "prisoners_dilemma")))
+source(file.path(dirname(shared_sqlite), "bonus_pot.R"), local = TRUE)
+bonus_owner_schema(main_con())
 # Review Quiz's questions, tables, scoring and student moves, for the same reason.
 source(file.path(dirname(shared_sqlite), "review_quiz.R"), local = TRUE)
 review_quiz_schema(db_exec)
@@ -1085,6 +1088,12 @@ if (!"denominator_mode" %in% olig_setting_columns) {
   db_exec("UPDATE olig_settings SET denominator_mode=CASE WHEN COALESCE(use_section_size,1)=1 THEN 'section' ELSE 'submitters' END WHERE id=1;")
 }
 ensure_column("olig_settings", "denominator_threshold REAL DEFAULT 0")
+ensure_column("olig_settings", "pool_structure TEXT DEFAULT 'shared_pot'")
+ensure_column("olig_settings", "open_multiplier REAL DEFAULT 1.5")
+ensure_column("olig_settings", "commitment_multiplier REAL DEFAULT 1.5")
+ensure_column("olig_settings", "commitment_entry_cost REAL DEFAULT 3")
+ensure_column("olig_settings", "commitment_min_contribution REAL DEFAULT 0")
+ensure_column("olig_settings", "allow_exit INTEGER DEFAULT 1")
 db_exec("CREATE TABLE IF NOT EXISTS olig_rounds(
   round INTEGER PRIMARY KEY, game TEXT NOT NULL, status TEXT NOT NULL,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -1102,6 +1111,10 @@ ensure_column("olig_submissions", "choice TEXT")
 ensure_column("olig_submissions", "game TEXT DEFAULT 'bonus'")
 ensure_column("olig_submissions", "action TEXT")
 ensure_column("olig_submissions", "created_at TEXT")
+ensure_column("olig_submissions", "club_choice TEXT DEFAULT 'open'")
+ensure_column("olig_submissions", "entry_cost REAL DEFAULT 0")
+ensure_column("olig_submissions", "starting_balance REAL")
+ensure_column("olig_submissions", "club_final_balance REAL")
 db_exec("UPDATE olig_submissions SET game=CASE WHEN LOWER(COALESCE(choice,'')) IN ('high','low') THEN 'pd' ELSE 'bonus' END WHERE game IS NULL OR trim(game)='';")
 db_exec("CREATE INDEX IF NOT EXISTS ix_olig_sub_round ON olig_submissions(round);")
 db_exec("CREATE TABLE IF NOT EXISTS olig_payouts (
@@ -1114,6 +1127,7 @@ db_exec("CREATE TABLE IF NOT EXISTS olig_payouts (
   section TEXT DEFAULT 'default'
 );")
 ensure_column("olig_payouts", "section TEXT DEFAULT 'default'")
+ensure_column("olig_payouts", "created_at TEXT")
 db_exec("CREATE TABLE IF NOT EXISTS pledges (
   user_id      TEXT,
   exam_id      TEXT DEFAULT 'exam1',
@@ -3709,6 +3723,9 @@ GAMES <- list(
   list(id = "price_war",        type = "either",
        label = "Price War",     embedded = TRUE, url = "/price-war/",
        desc = "Set prices in a duopoly. Can you sustain collusion, or does competition drive prices to the floor?"),
+  list(id = "prisoners_dilemma", type = "either",
+       label = "Prisoner's Dilemma", embedded = TRUE, url = "/prisoners-dilemma/",
+       desc = "Choose to cooperate or defect, then compare what each pair earns."),
   list(id = "supply-auction-game", type = "either",
        label = "Supply Auction", embedded = FALSE, url = "/supply-auction-game/",
        desc = "Bid in a live ascending-price auction. Win units at the market-clearing price."),
@@ -4231,6 +4248,7 @@ COOKIE_JS <- HTML("
       if (targetPath === '/review-quiz') return '/review-quiz/';
       if (targetPath === '/bonus-pot') return '/bonus-pot/';
       if (targetPath === '/price-war') return '/price-war/';
+      if (targetPath === '/prisoners-dilemma') return '/prisoners-dilemma/';
       if (targetPath === '/club-insurance-game') return '/club-insurance-game/';
       if (targetPath === '/class-job-market' &&
           target.searchParams.get('view') === 'cold-call-slide') {
@@ -6952,6 +6970,7 @@ server <- function(input, output, session) {
     if (target %in% c("/review-quiz", "/review-quiz/")) return("/review-quiz/")
     if (target %in% c("/bonus-pot", "/bonus-pot/")) return("/bonus-pot/")
     if (target %in% c("/price-war", "/price-war/")) return("/price-war/")
+    if (target %in% c("/prisoners-dilemma", "/prisoners-dilemma/")) return("/prisoners-dilemma/")
     if (target %in% c("/club-insurance-game", "/club-insurance-game/")) return("/club-insurance-game/")
     if (target %in% c("/class-job-market/?view=cold-call-slide",
                        "/class-job-market?view=cold-call-slide")) {
@@ -7330,7 +7349,7 @@ server <- function(input, output, session) {
     as.character(rows$section %||% character(0))
   }
 
-  bonus_pot_debit <- function(round_id, section) {
+  bonus_pot_debit <- function(round_id, section, db_query, db_exec) {
     subs <- tryCatch(db_query(
       "SELECT user_id, COALESCE(contribute,0) AS contribute FROM olig_submissions WHERE round=? AND game='bonus' AND (section=? OR section IS NULL);",
       list(as.integer(round_id), section)), error = function(e) data.frame())
@@ -7352,7 +7371,7 @@ server <- function(input, output, session) {
     posted
   }
 
-  bonus_pot_apply_payouts <- function() {
+  bonus_pot_apply_payouts <- function(db_query, db_exec) {
     s <- tryCatch(db_query("SELECT * FROM olig_settings WHERE id=1;"), error = function(e) data.frame())
     if (!nrow(s) || !identical(as.character(s$current_game[1] %||% ""), "bonus"))
       return(list(ok=FALSE, message="Bonus Pot is not the configured coordination game."))
@@ -7360,6 +7379,9 @@ server <- function(input, output, session) {
       return(list(ok=FALSE, message="Set the Bonus Pot status to Revealed before applying payouts."))
     round_id <- as.integer(s$current_round[1])
     section <- as.character(s$section[1] %||% "")
+    owner <- bonus_owner(db_query, round_id, section)
+    if (nzchar(owner) && !identical(owner, bonus_scope_key(scoped_course())))
+      return(list(ok=FALSE, message="This Bonus Pot round belongs to another course."))
     already <- tryCatch(db_query(
       "SELECT COUNT(*) AS n FROM olig_payouts WHERE round=? AND game='bonus' AND (section=? OR section IS NULL);",
       list(round_id, section))$n[1], error=function(e) 0L)
@@ -8989,6 +9011,8 @@ server <- function(input, output, session) {
       switch(active,
         bonus_pot         = uiOutput("embedded_bonus_pot"),
         price_war         = uiOutput("embedded_price_war"),
+        prisoners_dilemma = tags$a(href = "/prisoners-dilemma/", target = "_blank", rel = "noopener",
+                                   class = "btn btn-primary", "Open Prisoner's Dilemma"),
         voting_lab        = uiOutput("embedded_voting_lab"),
         `club-insurance-game` = uiOutput("embedded_risk_insurance"),
         div(class = "no-game", "Embedded UI coming soon.")
@@ -14376,6 +14400,11 @@ server <- function(input, output, session) {
           tags$p("Price War now keeps independent course, section, and round records."),
           tags$a(href="/price-war/", target="_blank", class="btn btn-sm btn-primary", "Open Price War controls →")
         ))
+        if (identical(active, "prisoners_dilemma")) return(wellPanel(
+          tags$h6("Prisoner's Dilemma"),
+          tags$a(href = "/prisoners-dilemma/", target = "_blank", rel = "noopener",
+                 class = "btn btn-sm btn-primary", "Open Prisoner's Dilemma controls")
+        ))
         if (!nrow(s) || !nzchar(active)) return(NULL)
 
         cur_round  <- as.integer(s$current_round[1] %||% 1L)
@@ -14848,7 +14877,7 @@ server <- function(input, output, session) {
   }, ignoreNULL=TRUE)
 
   output$olig_status_display <- renderUI({
-    req(rv$is_admin)
+    req(rv$is_admin, !identical(arcade_poll()$active_game[1], "prisoners_dilemma"))
     s <- olig_poll()$settings
     if (!nrow(s)) return(tags$p(style="color:#999;margin-bottom:.5rem;", "Bonus Pot settings are unavailable. Refresh Class Job Market before opening the module."))
     tags$p(style="margin-bottom:.5rem;", tags$strong("Game: "), toupper(s$current_game[1] %||% "—"), "   ", tags$strong("Class date: "), s$current_round[1], "   ", tags$strong("Status: "), span(style=if (s$round_status[1] == "open") "color:#1a6e3c;font-weight:600;" else "color:#b00020;font-weight:600;", toupper(s$round_status[1])))
@@ -16813,6 +16842,10 @@ server <- function(input, output, session) {
                 tags$a(href="/bonus-pot/", target="_blank", class="btn btn-sm btn-primary", style="margin-top:.5rem;", "Open Bonus Pot controls →"))
           } else if (identical(active, "price_war")) {
             div(class="alert alert-info", "Price War has independent course/section/round setup. ", tags$a(href="/price-war/", target="_blank", "Open Price War controls →"))
+          } else if (identical(active, "prisoners_dilemma")) {
+            div(class = "alert alert-info",
+                tags$a(href = "/prisoners-dilemma/", target = "_blank", rel = "noopener",
+                       "Open Prisoner's Dilemma controls"))
           } else if (identical(active, "club-insurance-game")) {
             div(class="alert alert-info", "Risk & Insurance has independent course/section/round setup. ", tags$a(href="/club-insurance-game/", target="_blank", "Open Risk & Insurance controls →"))
           } else {
@@ -17991,8 +18024,6 @@ server <- function(input, output, session) {
       showNotification("Could not update the active game.", type="error")
       return(invisible(FALSE))
     }
-    if (identical(game, "bonus_pot"))
-      db_exec("UPDATE olig_settings SET current_game='bonus', updated_at=CURRENT_TIMESTAMP WHERE id=1;")
     rv$game_ver <- rv$game_ver + 1L
     showNotification(if (nzchar(game)) paste("Active game:", game) else "Active game turned off.",
                      type="message")
@@ -18027,17 +18058,26 @@ server <- function(input, output, session) {
       return(FALSE)
     }
     if (!status %in% c("pending", "open", "closed", "revealed")) status <- "pending"
-    db_exec("UPDATE olig_settings SET current_round=?,current_game='bonus',round_status=?,bonus_multiplier=?,contrib_cap=?,use_section_size=?,denominator_mode=?,denominator_threshold=?,show_contributions=?,section=?,updated_at=CURRENT_TIMESTAMP WHERE id=1;",
-            list(round_id, status, multiplier, cap,
-                 if (identical(denominator, "enrolled")) 1L else 0L,
-                 c(enrolled="section", contributors="submitters", threshold="threshold")[[denominator]], threshold,
-                 if (isTRUE(input$bp_admin_show_contributions)) 1L else 0L,
-                 section))
-    db_exec("INSERT INTO olig_rounds(round,game,status) VALUES(?,'bonus',?) ON CONFLICT(round) DO UPDATE SET game='bonus',status=excluded.status;",
-            list(round_id, status))
+    course <- scoped_course()
+    req(section %in% bonus_pot_sections())
+    saved <- bonus_transaction(get_con(), function(q, db_exec) {
+      if (!bonus_claim_round(q, db_exec, round_id, course, section)) return(FALSE)
+      db_exec("UPDATE olig_settings SET current_round=?,current_game='bonus',round_status=?,bonus_multiplier=?,contrib_cap=?,use_section_size=?,denominator_mode=?,denominator_threshold=?,show_contributions=?,section=?,updated_at=CURRENT_TIMESTAMP WHERE id=1;",
+              list(round_id, status, multiplier, cap,
+                   if (identical(denominator, "enrolled")) 1L else 0L,
+                   c(enrolled="section", contributors="submitters", threshold="threshold")[[denominator]], threshold,
+                   if (isTRUE(input$bp_admin_show_contributions)) 1L else 0L,
+                   section))
+      db_exec("INSERT INTO olig_rounds(round,game,status) VALUES(?,'bonus',?) ON CONFLICT(round) DO UPDATE SET game='bonus',status=excluded.status;",
+              list(round_id, status))
+      if (identical(status, "closed")) bonus_pot_debit(round_id, section, q, db_exec) else 0L
+    })
+    if (identical(saved, FALSE)) {
+      showNotification("That round and section belong to another course or contain ambiguous legacy records. Choose a new round.", type = "error")
+      return(FALSE)
+    }
     if (identical(status, "closed")) {
-      debited <- bonus_pot_debit(round_id, section)
-      showNotification(sprintf("Bonus Pot closed; debited %d saved contribution%s.", debited, if(debited==1) "" else "s"), type="message")
+      showNotification(sprintf("Bonus Pot closed; debited %d saved contribution%s.", saved, if(saved==1) "" else "s"), type="message")
     } else {
       showNotification(sprintf("Bonus Pot round %d is %s.", round_id, status), type="message")
     }
@@ -18057,7 +18097,7 @@ server <- function(input, output, session) {
   }, ignoreNULL=TRUE)
   observeEvent(input$bp_admin_payout, {
     req(rv$is_admin, is_super_admin(), !rv$impersonating)
-    result <- bonus_pot_apply_payouts()
+    result <- bonus_transaction(get_con(), bonus_pot_apply_payouts)
     showNotification(result$message, type=if(isTRUE(result$ok)) "message" else "error", duration=10)
   }, ignoreNULL=TRUE)
 

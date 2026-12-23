@@ -82,6 +82,8 @@ Sandbox mode is for testing the live class experience without touching student r
 
 ## Near-Term Build Priorities
 
+- [x] Move Bonus Pot student play and the classic Prisoner's Dilemma to Student Lite, with instructor setup and settlement in Shiny.
+
 - [x] Serve Risk & Insurance student play, Airplanes, and Tax Incidence through Student Lite. *(2026-12-23. Risk & Insurance uses the same SQLite choice and settlement records. Airplanes and Tax Incidence run in the browser.)*
 
 - [x] Add a no-stakes Voting Lab to Class Job Market Games & Demos, with scoped roles, private ballots, explicit round states, all requested tabulators, cycle/agenda comparison, strategic replay, projector dashboard, and recoverable archive/reset. *(2026-12-01; see Voting Lab Change Contract, Decision Log, and Work Log.)*
@@ -197,6 +199,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - Verify that pending pledges and locked prices survive an archive, an empty queue, reactivation, and the eventual reveal. Check compact rows and drag ordering against the same local exam and section positions as keyboard ordering.
 
 ## Decision Log
+
+- **2026-12-23** — Bonus Pot keeps one current round and pins the existing round/section key to its course when the instructor saves. Its legacy records stay in place. The classic Prisoner's Dilemma uses the Price War pairing and configurable payoff matrix, with Cooperate/Defect labels and its own scoped rounds, choices and credits.
 
 - **2026-12-23** — Add Risk & Insurance to Student Lite when it is active for the student's class. Both interfaces use the same choice validation and SQLite transaction. Instructor controls, settlement and the class results explorer use Shiny. Direct students to the browser versions of Airplanes and Tax Incidence from the Games tab, with the existing Shiny URLs available separately.
 
@@ -716,6 +720,8 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 - **2026-08-26** — Some-session jobs (discussion lead, cold calls) are seeded as templates with Auto-copy OFF rather than deleted or always-on; the instructor toggles them per round.
 
 ## Work Log
+
+- **2026-12-23** — Verified the Bonus Pot instructor and Student Lite student paths on scratch SQLite. Regressions cover course ownership, closed rounds, reset, threshold payouts, Club Choice, and reveal visibility. Staged nginx and Chromium verified two students per game, with the instructor opening and settling Bonus Pot and Prisoner's Dilemma in Shiny. The student's browser used HTTP throughout. The Course Hub, Bonus Pot and Price War focused suites passed.
 
 - **2026-12-23** — Verified Risk & Insurance choices, retries, course and section isolation, write failure rollback, and the reveal gate in the R regressions. Phone-sized Chromium verified two simultaneous players, a choice saved in Student Lite appearing in Shiny, Airplanes typing and CSV recovery, and Tax Incidence controls. A local 12-student Risk & Insurance run measured 185 MiB and 2.0% of one core for Student Lite, and 208 MiB and 8.4% for standalone Shiny over 20 idle seconds. The 22 image-build suites passed. The staged browser walkthrough used image `shiny-apps-student-lite-games:local` (`630a5763717a`) with matching Student Lite files mounted behind nginx. The instructor used Shiny on desktop and the student played on a phone-sized viewport.
 
@@ -1382,7 +1388,7 @@ k is capped at the number of bids; with no bids the post's default wage is used.
 
 ## Next actions
 
-For the next Student Lite games pass, rehearse Risk & Insurance with a class. Define how Bonus Pot's global round and section-only legacy records identify the owning course before moving its student choices into Student Lite.
+Rehearse Risk & Insurance, Bonus Pot and Prisoner's Dilemma with a class on the coordinated Student Lite and Shiny release. Include two courses that use the same section label when rehearsing Bonus Pot ownership.
 
 Release the tested grade-reweight submission, review, and optimization changes in the next coordinated Shiny and Student Lite update.
 

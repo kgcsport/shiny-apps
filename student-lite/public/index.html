@@ -404,7 +404,7 @@
       var data = out[name];
       if (name === 'games' || name === 'quiz') {
         if (data) loaded[name] = JSON.stringify(data);
-        if (name === 'games' && out.ok) riskDraft = null;
+        if (name === 'games' && out.ok) { riskDraft = null; bonusDraft = null; }
       }
       if (data) { box.textContent = ''; pages[name].render(data, box); }
       var words = out.message || out.error || '';
@@ -502,7 +502,16 @@
     form.addEventListener('submit', function (event) { event.preventDefault(); act('api/quiz-name', { name: name.value, q: myQ }, 'quiz'); });
   }
 
-  var riskDraft = null, gameSaving = false, gameVersion = 0;
+  var riskDraft = null, bonusDraft = null, gameSaving = false, gameVersion = 0;
+  function saveGame(button, path, payload) {
+    if (gameSaving) return;
+    gameSaving = true;
+    button.disabled = true;
+    act(path, payload, 'games').then(function () {
+      gameSaving = false;
+      button.disabled = false;
+    });
+  }
   function renderGames(data, box) {
     function entry(card, item, live) {
       add(add(card, 'p'), 'strong', {}, item.label);
@@ -529,13 +538,7 @@
         bid.addEventListener('input', function () { riskDraft = { round: risk.round, value: bid.value }; });
         form.addEventListener('submit', function (event) {
           event.preventDefault();
-          if (gameSaving) return;
-          gameSaving = true;
-          save.disabled = true;
-          act('api/risk-insurance', { round: risk.round, max_premium: bid.valueAsNumber }, 'games').then(function () {
-            gameSaving = false;
-            save.disabled = false;
-          });
+          saveGame(save, 'api/risk-insurance', { round: risk.round, max_premium: bid.valueAsNumber });
         });
       } else {
         riskDraft = null;
@@ -547,32 +550,114 @@
       }
       add(add(card, 'p'), 'a', { href: item.results, target: '_blank', rel: 'noopener' }, 'Explore class results');
     }
-    function priceWar(card, pw) {
-      add(add(card, 'p'), 'strong', {}, 'Price War');
-      if (!pw.round) { add(card, 'p', { 'class': 'sub' }, 'Your instructor has not set up a round yet.'); return; }
-      add(card, 'p', {}, 'Round ' + pw.round + ' · ' + pw.status.toUpperCase());
-      add(card, 'p', {}, pw.mine ? 'You have played ' + pw.mine + '.' : 'You have not yet played.');
-      if (pw.open) {
-        add(card, 'p', { 'class': 'sub' }, 'Choose, change, or withdraw your price. Your choice is paired with another student after the round closes.');
+    function pairedGame(card, game, item) {
+      var dilemma = item.id === 'prisoners_dilemma';
+      var path = dilemma ? 'api/prisoners-dilemma' : 'api/price-war';
+      add(add(card, 'p'), 'strong', {}, item.label);
+      if (!game.round) { add(card, 'p', { 'class': 'sub' }, 'Your instructor has not set up a round yet.'); return; }
+      add(card, 'p', {}, 'Round ' + game.round + ' · ' + game.status.toUpperCase());
+      add(card, 'p', {}, game.mine ? 'You have played ' + game.mine + '.' : 'You have not yet played.');
+      if (game.open) {
+        add(card, 'p', { 'class': 'sub' }, 'Your choice is paired with another student after the round closes.');
         var row = add(card, 'p');
-        [['High', 'High'], ['Low', 'Low'], ['withdraw', 'Withdraw']].forEach(function (move) {
-          var b = add(row, 'button', { type: 'button', 'class': move[0] === 'withdraw' ? 'quiet' : '' }, move[1]);
-          if (move[0] === pw.mine) b.setAttribute('aria-pressed', 'true');
-          b.addEventListener('click', function () { b.disabled = true; act('api/price-war', { action: move[0] }, 'games'); });
+        (dilemma ? ['Cooperate', 'Defect', 'Withdraw'] : ['High', 'Low', 'Withdraw']).forEach(function (label) {
+          var action = label === 'Withdraw' ? 'withdraw' : label;
+          var button = add(row, 'button', { type: 'button', 'class': action === 'withdraw' ? 'quiet' : '' }, label);
+          if (action === game.mine) button.setAttribute('aria-pressed', 'true');
+          button.addEventListener('click', function () { saveGame(button, path, { action: action, round: game.round }); });
           row.appendChild(document.createTextNode(' '));
         });
       } else add(card, 'p', { 'class': 'sub' }, 'Choices are no longer being accepted.');
-      if (pw.counts) {
-        add(card, 'p', { 'class': 'revealed-head' }, 'Round ' + pw.round + ' pair counts');
-        add(card, 'p', { 'class': 'sub' }, 'The first choice in each label is Player A; the second is Player B.');
-        table(card, [{ text: 'Pair' }, { text: 'Count', n: 1 }], pw.counts.map(function (c) { return { cells: [c.pair, String(c.count)] }; }));
+      if (game.counts) {
+        add(card, 'p', { 'class': 'revealed-head' }, 'Round ' + game.round + ' pair counts');
+        add(card, 'p', { 'class': 'sub' }, dilemma ? 'C = Cooperate, D = Defect. Player A is listed first.' : 'The first choice in each label is Player A; the second is Player B.');
+        table(card, [{ text: 'Pair' }, { text: 'Count', n: 1 }], game.counts.map(function (c) { return { cells: [c.pair, String(c.count)] }; }));
+        if (game.payout !== null && game.payout !== undefined) add(card, 'p', {}, 'Tokens credited: ' + points(game.payout));
       } else add(card, 'p', { 'class': 'sub' }, 'Choices and pair counts are sealed until the instructor reveals the round.');
+    }
+    function bonusPot(card, game) {
+      add(add(card, 'p'), 'strong', {}, 'Bonus Pot');
+      add(card, 'p', {}, 'Round ' + game.round + ' · ' + game.status.toUpperCase());
+      var clubMode = game.structure === 'club_choice';
+      var clubs = { open: 'Open Club', commitment: 'Commitment Club', exit: 'Exit' };
+      if (game.mine) add(card, 'p', { 'class': 'status open' },
+        'Saved contribution: ' + points(game.mine.contribution) + ' tokens' +
+        (clubMode ? ' · ' + clubs[game.mine.club] : '') + '.');
+      if (game.status === 'open') {
+        add(card, 'p', {}, points(game.balance) + ' tokens available. Contributions are debited when the round closes.');
+        if (!clubMode) {
+          var denom = game.mode === 'threshold' ? 'Students who contribute at least ' + points(game.threshold) + ' tokens share the pot.' :
+                      game.enrolled ? 'The pot is shared with all ' + game.enrolled + ' enrolled students.' : 'Students who submit share the pot.';
+          add(card, 'p', { 'class': 'sub' }, 'Multiplier ' + points(game.multiplier) + '×. ' + denom);
+        }
+        var draft = bonusDraft && bonusDraft.round === game.round && bonusDraft.structure === game.structure ? bonusDraft :
+          { round: game.round, structure: game.structure, contribution: game.mine ? game.mine.contribution : 0,
+            club: game.mine && clubs[game.mine.club] ? game.mine.club : 'open' };
+        var form = add(card, 'form', { 'class': 'pay' });
+        var club;
+        if (clubMode) {
+          club = add(add(form, 'label', {}, 'Club '), 'select');
+          add(club, 'option', { value: 'open' }, 'Open Club · ' + points(game.open_multiplier) + '×, free to join');
+          add(club, 'option', { value: 'commitment' }, 'Commitment Club · ' + points(game.commitment_multiplier) + '×, entry ' +
+            points(game.entry_cost) + ' tokens, minimum contribution ' + points(game.min_contribution));
+          if (game.allow_exit) add(club, 'option', { value: 'exit' }, 'Exit · no contribution or payout');
+          club.value = draft.club === 'exit' && !game.allow_exit ? 'open' : draft.club;
+        }
+        var contribution = add(add(form, 'label', {}, 'Contribution in tokens '), 'input',
+          { type: 'number', required: '', min: '0', step: '0.01', value: draft.contribution });
+        var save = add(form, 'button', { type: 'submit' }, clubMode ? 'Save club choice' : 'Save contribution');
+        function updateLimits() {
+          var commitment = club && club.value === 'commitment';
+          var exiting = club && club.value === 'exit';
+          var available = game.balance - (commitment ? game.entry_cost : 0);
+          contribution.min = commitment ? game.min_contribution : 0;
+          contribution.max = exiting ? 0 : Math.max(0, !clubMode && game.cap > 0 ? Math.min(available, game.cap) : available);
+          if (exiting) contribution.value = 0;
+          contribution.readOnly = !!exiting;
+        }
+        function remember() {
+          draft.contribution = contribution.value;
+          if (club) draft.club = club.value;
+          bonusDraft = draft;
+        }
+        if (club) club.addEventListener('change', function () { updateLimits(); remember(); });
+        contribution.addEventListener('input', remember);
+        updateLimits();
+        form.addEventListener('submit', function (event) {
+          event.preventDefault();
+          saveGame(save, 'api/bonus-pot', { round: game.round, contribution: contribution.valueAsNumber, club: club && club.value });
+        });
+        if (!clubMode) {
+          var reset = add(form, 'button', { type: 'button', 'class': 'quiet' }, 'Reset to 0');
+          reset.addEventListener('click', function () { saveGame(reset, 'api/bonus-pot', { round: game.round, contribution: 0 }); });
+        }
+      } else {
+        bonusDraft = null;
+        if (game.result) {
+          if (game.result.share !== null && game.result.share !== undefined)
+            add(card, 'p', {}, 'Your share: ' + points(game.result.share) + ' tokens · Payout denominator: ' + game.result.denominator + '.');
+          if (game.result.credited !== null && game.result.credited !== undefined)
+            add(card, 'p', {}, 'Tokens credited: ' + points(game.result.credited));
+          else add(card, 'p', {}, 'No payout has been credited to you for this round.');
+          if (game.result.end_balance !== null && game.result.end_balance !== undefined)
+            add(card, 'p', {}, 'Round-end balance: ' + points(game.result.end_balance) + ' tokens.');
+          if (game.named && game.named.length) {
+            add(card, 'h3', {}, 'Class contributions');
+            table(card, [{ text: 'Student' }, { text: 'Tokens', n: 1 }], game.named.map(function (entry) {
+              return { cells: [entry.name, points(entry.amount)] };
+            }));
+          }
+        } else add(card, 'p', {}, 'Results appear after your instructor reveals the round.');
+      }
     }
     var now = data.games.filter(function (g) { return g.live; });
     var card = section(box, 'Live now');
     if (!data.risk_insurance) riskDraft = null;
+    if (!data.bonus_pot) bonusDraft = null;
     if (now.length) now.forEach(function (g) {
-      if (g.here && data.price_war) priceWar(card, data.price_war);
+      if (g.here && data.price_war) pairedGame(card, data.price_war, g);
+      else if (g.here && data.prisoners_dilemma) pairedGame(card, data.prisoners_dilemma, g);
+      else if (g.here && data.bonus_pot) bonusPot(card, data.bonus_pot);
       else if (g.here && data.risk_insurance) riskInsurance(card, data.risk_insurance, g);
       else entry(card, g, true);
     });
@@ -889,7 +974,7 @@
   });
   $('logout').addEventListener('click', function () {
     api('POST', 'api/logout', {}).then(function () {
-      etag = null; current = null; dirty = false; loaded = {}; riskDraft = null; gameVersion++;
+      etag = null; current = null; dirty = false; loaded = {}; riskDraft = null; bonusDraft = null; gameVersion++;
       Object.keys(pages).forEach(function (name) { $(name + '-body').textContent = ''; });
       open('today'); show('login');
     });

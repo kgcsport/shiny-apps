@@ -574,6 +574,86 @@ shown <- pw()$counts
 stopifnot(identical(names_of(shown, "pair"), c("HH", "HL", "LH", "LL")), sum(vapply(shown, function(c) c$count, numeric(1))) == 1L,
           !grepl("ana@test.edu", get("/api/games", "ben@test.edu")$body, fixed = TRUE))
 run("DELETE FROM price_war_rounds;"); run("DELETE FROM price_war_submissions;")
+# The classic dilemma has its own rounds, labels, pair counts, and credits.
+run("UPDATE scope_arcade_state SET active_game='prisoners_dilemma' WHERE scope_key=?;", list(scope_key))
+run("INSERT INTO prisoners_dilemma_rounds(course,section,round,status) VALUES('ECON 101','01',1,'open');")
+pd_move <- function(action, uid = "ben@test.edu", round = 1) post("/api/prisoners-dilemma", list(action = action, round = round), uid)
+pd <- function(uid = "ben@test.edu") get("/api/games", uid)$json$prisoners_dilemma
+stopifnot(pd_move("Cooperate", round = 2)$status == 409L, pd_move("High")$status == 409L,
+          pd_move("Cooperate", uid = "prof@test.edu")$status == 401L,
+          pd_move("Cooperate")$status == 200L, identical(pd()$mine, "Cooperate"), is.null(pd()$counts),
+          pd_move("withdraw")$status == 200L, identical(pd()$mine, ""))
+stopifnot(pd_move("Cooperate", "ana@test.edu")$status == 200L, pd_move("Defect")$status == 200L,
+          nrow(hub$db_query("SELECT * FROM prisoners_dilemma_submissions;")) == 2L,
+          !nrow(hub$db_query("SELECT * FROM price_war_submissions;")))
+run("UPDATE prisoners_dilemma_rounds SET status='closed';")
+stopifnot(pd_move("Cooperate")$status == 409L, is.null(pd()$counts))
+run("UPDATE prisoners_dilemma_rounds SET status='revealed';")
+stopifnot(identical(names_of(pd()$counts, "pair"), c("CC", "CD", "DC", "DD")),
+          sum(vapply(pd()$counts, function(pair) pair$count, numeric(1))) == 1)
+
+# Exercise the actual Shiny instructor handlers on the same database as Lite.
+bonus_app <- new.env(parent = globalenv())
+source(normalizePath("apps/bonus-pot/app.R"), local = bonus_app)
+run("INSERT OR IGNORE INTO admin_assignments(user_id,role,course,section) VALUES('prof@test.edu','super_admin','','');")
+run("INSERT INTO users(user_id,display_name,is_admin,course,section,active,is_demo)
+     VALUES('out@test.edu','Different Course',0,'ECON 102','01',1,0);")
+ledger("ben@test.edu", 50, 0, "Bonus Pot fixture")
+ledger("ana@test.edu", 50, 0, "Bonus Pot fixture")
+run("UPDATE scope_arcade_state SET active_game='bonus_pot' WHERE scope_key IN (?, 'econ 102::01');", list(scope_key))
+bonus_move <- function(amount, uid = "ben@test.edu", rd = 30, club = NULL)
+  post("/api/bonus-pot", list(round = rd, contribution = amount, club = club), uid)
+bonus_state <- function(uid = "ben@test.edu") get("/api/games", uid)$json$bonus_pot
+stopifnot(is.null(bonus_state()), bonus_move(2)$status == 409L)
+
+shiny::testServer(bonus_app$server, {
+  rv$authed <- TRUE; rv$user <- "prof@test.edu"; rv$name <- "Prof"; rv$is_admin <- TRUE
+  rv$active_course <- "ECON 101"; rv$active_section <- "01"
+  session$setInputs(adm_round = 30, adm_course = "ECON 101", adm_section = "01",
+                    adm_use_section_size = "threshold", adm_denominator_threshold = 2,
+                    adm_pool_structure = "shared_pot", adm_m = 1.5, adm_contrib_cap = 0,
+                    adm_status = "open", adm_show_contributions = TRUE, adm_apply = 1)
+  open_game <- bonus_state()
+  stopifnot(hub$bonus_owner(hub$db_query, 30, "01") == "econ 101", open_game$status == "open",
+            is.null(bonus_state("out@test.edu")), bonus_move(2, uid = "out@test.edu")$status == 409L,
+            bonus_move(2, uid = "prof@test.edu")$status == 401L,
+            bonus_move(2, rd = 29)$status == 409L, bonus_move(-1)$status == 409L)
+  before_play <- contents()
+  stopifnot(bonus_move(.369)$status == 200L, bonus_state()$mine$contribution == .37,
+            bonus_move(0)$status == 200L,
+            bonus_state()$mine$contribution == 0, bonus_move(4)$status == 200L,
+            bonus_move(1, uid = "ana@test.edu")$status == 200L,
+            is.null(bonus_state()$result), is.null(bonus_state()$named),
+            identical(before_play[["token_ledger"]], contents()[["token_ledger"]]))
+  session$setInputs(adm_status = "closed", adm_apply = 2)
+  stopifnot(bonus_move(2)$status == 409L)
+  debits <- hub$db_query("SELECT user_id,amount FROM token_ledger WHERE source_id=30 AND source_type='coordination_contrib' ORDER BY user_id;")
+  stopifnot(identical(debits$amount, c(-1, -4)), is.null(bonus_state()$named))
+  session$setInputs(adm_status = "revealed", adm_apply = 3)
+  stopifnot(bonus_state()$result$share == 7.5, is.null(bonus_state("ana@test.edu")$result$share),
+            length(bonus_state()$named) == 2L)
+  session$setInputs(adm_payout = 1)
+  session$setInputs(adm_payout = 2)
+  payout <- hub$db_query("SELECT user_id,amount FROM token_ledger WHERE source_id=30 AND source_type='coordination_grant';")
+  stopifnot(identical(payout$user_id, "ben@test.edu"), payout$amount == 7.5, bonus_state()$result$credited == 7.5)
+  session$setInputs(adm_course = "ECON 102", adm_section = "01", adm_status = "open", adm_apply = 4)
+  stopifnot(hub$bonus_owner(hub$db_query, 30, "01") == "econ 101", bonus_state()$status == "revealed")
+  session$setInputs(adm_course = "ECON 101", adm_section = "01", adm_round = 31, adm_pool_structure = "club_choice",
+                    adm_status = "open", adm_allow_exit = TRUE, adm_commitment_entry_cost = 3,
+                    adm_commitment_min_contribution = 2, adm_commitment_multiplier = 2, adm_apply = 5)
+  stopifnot(bonus_move(1, rd = 31, club = "commitment")$status == 409L,
+            bonus_move(2, rd = 31, club = "commitment")$status == 200L,
+            identical(bonus_state()$mine$club, "commitment"),
+            bonus_move(0, uid = "ana@test.edu", rd = 31, club = "exit")$status == 200L)
+  session$setInputs(adm_status = "closed", adm_apply = 6)
+  session$setInputs(adm_status = "revealed", adm_show_contributions = FALSE, adm_apply = 7)
+  session$setInputs(adm_payout = 3)
+  stopifnot(bonus_state()$result$credited == 10, is.null(bonus_state()$named))
+})
+run("DELETE FROM olig_payouts WHERE round IN (30,31);")
+run("DELETE FROM olig_submissions WHERE round IN (30,31);")
+run("DELETE FROM token_ledger WHERE source_id IN (30,31) AND source_type IN ('coordination_contrib','coordination_grant');")
+
 run("DELETE FROM scope_arcade_state;")
 
 # ── Review Quiz: the shared rules in apps/_shared/review_quiz.R ────────────

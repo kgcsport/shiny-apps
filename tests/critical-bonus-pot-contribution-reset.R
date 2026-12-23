@@ -14,7 +14,7 @@ required <- c(
   "actionButton(\"reset_bonus\", \"Reset to 0\"",
   "observeEvent(input$reset_bonus",
   "Contribution reset to 0",
-  "INSERT OR REPLACE INTO olig_submissions",
+  "save_bonus_choice(0)",
   "round_status[1] %||% \"\"), \"revealed\")",
   "Contributions are sealed until the instructor reveals the round.",
   "req(bids_visible)"

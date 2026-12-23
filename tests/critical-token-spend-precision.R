@@ -29,11 +29,11 @@ bonus_required <- c(
   "round_token_cents <- function(x)",
   'numericInput("bonus_c", "Contribution (participation tokens)"',
   "step = 0.01",
-  "c_val <- round_token_cents(input$bonus_c",
-  "contribution <- round_token_cents(input$club_contribution",
+  "save_bonus_choice(input$bonus_c",
+  "save_bonus_choice(input$club_contribution",
   "Contribution = fmt_token_cents",
   "Contribution=fmt_token_cents",
-  'updateNumericInput(session, "bonus_c", value=0)'
+  'updateNumericInput(session, "bonus_c", value = 0)'
 )
 missing_app <- app_required[!vapply(app_required, grepl, logical(1), x=app_text, fixed=TRUE)]
 missing_bonus <- bonus_required[!vapply(bonus_required, grepl, logical(1), x=bonus_text, fixed=TRUE)]
@@ -53,6 +53,8 @@ extract_assignments <- function(path, names) {
 
 app_env <- extract_assignments(app_path, c("TOKEN_SPEND_STEP", "round_token_spend", "clamp_token_spend"))
 bonus_env <- extract_assignments(bonus_path, c("round_token_cents", "fmt_token_cents"))
+shared_bonus_path <- file.path(dirname(bonus_path), "..", "_shared", "bonus_pot.R")
+bonus_env$bonus_round_cents <- extract_assignments(shared_bonus_path, "bonus_round_cents")$bonus_round_cents
 if (!isTRUE(all.equal(app_env$clamp_token_spend(0.37, 0.37, Inf), 0.37))) stop("A 0.37 balance cannot be spent in full.")
 if (!isTRUE(all.equal(app_env$clamp_token_spend(1, 0.37, Inf), 0.37))) stop("Spending is not capped at the exact fractional balance.")
 if (!isTRUE(all.equal(app_env$clamp_token_spend(1, 10, 0.23), 0.23))) stop("Flex funding is not capped at the exact fractional remainder.")

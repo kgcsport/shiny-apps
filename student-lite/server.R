@@ -442,28 +442,86 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
                else hub$extension_refund(user$user_id, user$display_name, body$id)
     list(ok = identical(outcome$type, "message"), message = outcome$message)
   }
-  # Price War, played here: the round, this student's own choice, and the pair
-  # counts once the instructor reveals them. Nobody else's choice is sent.
-  price_war <- function(user) {
+  # Both paired games use the same rules and store their records independently.
+  paired_game <- function(user, game) {
     course <- text_or(user$course, ""); section <- text_or(user$section, "")
-    r <- hub$price_war_game_state(q, course, section)$round
+    read <- function(sql, params) q(hub$coordination_sql(sql, game), params)
+    r <- hub$price_war_game_state(read, course, section, game)$round
     if (!nrow(r)) return(list(round = NULL))
     status <- as.character(r$status[1])
-    counts <- if (identical(status, "revealed")) hub$price_war_pair_counts(q, course, section, r$round[1])
+    counts <- if (identical(status, "revealed")) hub$price_war_pair_counts(read, course, section, r$round[1])
+    paid <- if (identical(status, "revealed") && identical(game, "prisoners_dilemma"))
+      read("SELECT payout FROM price_war_payouts WHERE course=? AND section=? AND round=? AND user_id=?;",
+           list(course, section, r$round[1], user$user_id))
     list(round = as.integer(r$round[1]), status = status, open = identical(status, "open"),
-         mine = hub$price_war_my_choice(q, course, section, r$round[1], user$user_id),
-         counts = if (!is.null(counts)) rows_of(counts, function(row) list(pair = row$pair, count = as.integer(row$count))))
+         mine = hub$coordination_choice_label(hub$price_war_my_choice(read, course, section, r$round[1], user$user_id), game),
+         counts = if (!is.null(counts)) rows_of(counts, function(row)
+           list(pair = hub$coordination_pair_labels(row$pair, game), count = as.integer(row$count))),
+         payout = if (!is.null(paid) && nrow(paid)) paid$payout[1])
   }
-  price_war_move <- function(user, action) {
+  paired_move <- function(user, action, game = "price_war", expected_round = NULL) {
     course <- text_or(user$course, ""); section <- text_or(user$section, "")
     action <- if (is.character(action) && length(action) == 1L) action else ""
-    message <- if (identical(action, "withdraw")) hub$price_war_withdraw(q, hub$db_exec, course, section, user$user_id)
-               else hub$price_war_play(q, hub$db_exec, course, section, user$user_id, user$display_name, action)
+    if (identical(game, "prisoners_dilemma")) {
+      if (!is.numeric(expected_round) || length(expected_round) != 1L) return(list(ok = FALSE, message = "Choose a round first."))
+      action <- switch(action, Cooperate = "High", Defect = "Low", withdraw = "withdraw", "")
+    }
+    con <- hub$main_con()
+    read <- function(sql, params) DBI::dbGetQuery(con, hub$coordination_sql(sql, game), params = params)
+    write <- function(sql, params) DBI::dbExecute(con, hub$coordination_sql(sql, game), params = params)
+    message <- DBI::dbWithTransaction(con, {
+      if (identical(action, "withdraw")) hub$price_war_withdraw(read, write, course, section, user$user_id, game, expected_round)
+      else hub$price_war_play(read, write, course, section, user$user_id, user$display_name, action, game, expected_round)
+    })
     list(ok = !is.null(message), message = message %||% "Choices are not being accepted right now.")
   }
   active_game <- function(user) {
     state <- q("SELECT active_game FROM scope_arcade_state WHERE scope_key=? LIMIT 1;", list(scope_key(user)))
     if (nrow(state)) text_or(state$active_game[1], "") else ""
+  }
+  bonus_round <- function(user) {
+    r <- q("SELECT * FROM olig_settings WHERE id=1;")
+    course <- text_or(user$course, "")
+    home_section <- text_or(user$section, "")
+    if (!nrow(r) || !identical(r$current_game[1], "bonus") || !nzchar(course) || !nzchar(home_section) ||
+        !identical(hub$bonus_scope_key(r$section[1]), hub$bonus_scope_key(home_section)) ||
+        !identical(hub$bonus_owner(q, r$current_round[1], r$section[1]), hub$bonus_scope_key(course)))
+      return(NULL)
+    r
+  }
+  bonus_view <- function(user, r) {
+    rd <- as.integer(r$current_round[1])
+    section <- r$section[1]
+    terms <- hub$bonus_round_terms(r)
+    status <- r$round_status[1]
+    uid <- user$user_id
+    mine <- q("SELECT contribute, club_choice, club_final_balance FROM olig_submissions
+               WHERE round=? AND game='bonus' AND user_id=? AND (section=? OR section IS NULL);",
+              list(rd, uid, section))
+    my_choice <- if (nrow(mine)) list(contribution = mine$contribute[1], club = mine$club_choice[1])
+    enrolled <- if (identical(terms$mode, "section") && identical(terms$structure, "shared_pot"))
+      nrow(hub$bonus_enrolled(q, user$course, section)) else NA_integer_
+    result <- NULL
+    named <- NULL
+    if (identical(status, "revealed")) {
+      paid <- q("SELECT payout FROM olig_payouts WHERE round=? AND game='bonus' AND user_id=?
+                 AND (section=? OR section IS NULL) ORDER BY id LIMIT 1;", list(rd, uid, section))
+      result <- list(credited = if (nrow(paid)) paid$payout[1])
+      if (identical(terms$structure, "shared_pot")) {
+        subs <- q("SELECT display_name, COALESCE(contribute,0) AS contribute FROM olig_submissions
+                   WHERE round=? AND game='bonus' AND (section=? OR section IS NULL) ORDER BY display_name;",
+                  list(rd, section))
+        share <- hub$bonus_share_terms(r, subs$contribute, enrolled)
+        result$denominator <- share$denominator
+        eligible <- if (identical(terms$mode, "threshold")) nrow(mine) && mine$contribute[1] >= terms$threshold
+                    else nrow(mine) || (!is.na(enrolled) && enrolled > 0L)
+        result$share <- if (eligible) round(share$share * 2) / 2
+        if (isTRUE(r$show_contributions[1] == 1L))
+          named <- rows_of(subs, function(row) list(name = text_or(row$display_name, "Student"), amount = row$contribute))
+      } else if (nrow(mine)) result$end_balance <- mine$club_final_balance[1]
+    }
+    c(list(round = rd, status = status, balance = hub$bonus_balance(q, uid), enrolled = enrolled, mine = my_choice,
+           result = result, named = named), terms)
   }
   risk <- hub$lite_risk
   risk_query <- function(sql, params) DBI::dbGetQuery(hub$main_con(), sql, params = params)
@@ -514,14 +572,18 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
   # The hub's catalog and the running activity for the student's class.
   games <- function(user) {
     live <- active_game(user)
+    bonus <- if (identical(live, "bonus_pot")) bonus_round(user)
     class_query <- paste0("?course=", utils::URLencode(text_or(user$course, ""), reserved = TRUE),
                           "&section=", utils::URLencode(text_or(user$section, ""), reserved = TRUE))
-    list(live = live, price_war = if (identical(live, "price_war")) price_war(user),
+    list(live = live, price_war = if (identical(live, "price_war")) paired_game(user, live),
+         prisoners_dilemma = if (identical(live, "prisoners_dilemma")) paired_game(user, live),
+         bonus_pot = if (!is.null(bonus)) bonus_view(user, bonus),
          risk_insurance = if (identical(live, "club-insurance-game")) risk_insurance(user),
          games = lapply(hub$GAMES, function(g) {
            is_live <- identical(g$id, live)
            card <- list(id = g$id, label = g$label, desc = g$desc, live = is_live)
-           if (is_live && identical(g$id, "price_war")) return(c(card, list(here = TRUE)))
+           if (is_live && g$id %in% c("price_war", "prisoners_dilemma")) return(c(card, list(here = TRUE)))
+           if (is_live && identical(g$id, "bonus_pot") && !is.null(bonus)) return(c(card, list(here = TRUE)))
            if (is_live && identical(g$id, "club-insurance-game"))
              return(c(card, list(here = TRUE, results = paste0(g$url, class_query, "&view=results"))))
            if (identical(g$id, "review-quiz")) return(c(card, list(view = "quiz")))
@@ -1037,7 +1099,18 @@ lite_new_app <- function(hub, secure_cookie = FALSE) {
     if (method == "GET" && path == "/api/games") return(lite_json(games(user)))
     if (method == "POST" && path == "/api/price-war") {
       body <- read_body(req)
-      result <- c(price_war_move(user, body$action), list(games = games(user)))
+      result <- c(paired_move(user, body$action), list(games = games(user)))
+      return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
+    }
+    if (method == "POST" && path %in% c("/api/bonus-pot", "/api/prisoners-dilemma")) {
+      body <- read_body(req)
+      if (is.null(body) || !is.list(body)) return(lite_json(list(error = "Bad request"), 400L))
+      result <- if (identical(path, "/api/bonus-pot"))
+        hub$bonus_save_choice(hub$main_con(), text_or(user$course, ""), text_or(user$section, ""),
+                              user$user_id, user$display_name, body$round, body$contribution, body$club,
+                              scope = scope_key(user))
+      else paired_move(user, body$action, "prisoners_dilemma", body$round)
+      result$games <- games(user)
       return(lite_json(result, if (isTRUE(result$ok)) 200L else 409L))
     }
     if (method == "POST" && path == "/api/risk-insurance") {

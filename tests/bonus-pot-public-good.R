@@ -30,6 +30,7 @@ db_exec <- function(sql, params=NULL) {
 }
 
 app_root <- if (file.exists("apps/bonus-pot/app.R")) "apps" else "/srv/shiny-server"
+source(file.path(app_root, "_shared", "bonus_pot.R"))
 app_text <- paste(readLines(file.path(app_root, "bonus-pot", "app.R"), warn=FALSE), collapse="\n")
 app <- parse(file.path(app_root, "bonus-pot", "app.R"))
 for (ex in app) {
@@ -108,8 +109,7 @@ stopifnot(!grepl('numericInput("adm_pd_scale"', app_text, fixed=TRUE))
 stopifnot(!grepl('h5("PD payoff matrix (A, B)")', app_text, fixed=TRUE))
 stopifnot(!grepl('input$adm_pd_scale', app_text, fixed=TRUE))
 stopifnot(grepl('if (!nrow(z)) return(data.frame(', app_text, fixed=TRUE))
-stopifnot(grepl("starting_balance) VALUES(?,?,?,'bonus',NULL,?,?,?,?,?)", app_text, fixed=TRUE))
-stopifnot(!grepl("starting_balance) VALUES(?,?,?,'bonus',NULL,?,?,?,?,?,?)", app_text, fixed=TRUE))
+stopifnot(grepl("bonus_save_choice(dm$get_con()", app_text, fixed=TRUE))
 stopifnot(grepl('uiOutput("admin_live_diagnostics")', app_text, fixed=TRUE))
 stopifnot(grepl('bids_visible <- identical(status, "revealed")', app_text, fixed=TRUE))
 stopifnot(grepl('!identical(as.character(o$round_status[1] %||% ""), "revealed")', app_text, fixed=TRUE))

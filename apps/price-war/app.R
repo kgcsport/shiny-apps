@@ -8,8 +8,22 @@ GOOGLE_AUTH_ENABLED <- nzchar(Sys.getenv("GOOGLE_CLIENT_ID", "")) && nzchar(Sys.
 DB_PATH <- shared_db_path()
 con <- NULL
 db <- function() { if (is.null(con) || !dbIsValid(con)) con <<- connect_sqlite(DB_PATH); con }
-q <- function(sql, p=list()) if (length(p)) dbGetQuery(db(), sql, params=p) else dbGetQuery(db(), sql)
-x <- function(sql, p=list()) if (length(p)) dbExecute(db(), sql, params=p) else dbExecute(db(), sql)
+GAME_ID <- if (exists("coordination_variant", inherits = FALSE)) coordination_variant else "price_war"
+GAME_TITLE <- if (identical(GAME_ID, "prisoners_dilemma")) "Prisoner's Dilemma" else "Price War"
+GAME_ROUTE <- if (identical(GAME_ID, "prisoners_dilemma")) "/prisoners-dilemma/" else "/price-war/"
+GAME_PROMPT <- if (identical(GAME_ID, "prisoners_dilemma"))
+  "Choose to cooperate or defect. Your choice is paired with another student after the round closes." else
+  "Choose, change, or withdraw your price. Your choice is paired with another student after the round closes."
+choice_label <- function(action) coordination_choice_label(action, GAME_ID)
+pair_labels <- function(pair) coordination_pair_labels(pair, GAME_ID)
+q <- function(sql, p=list()) {
+  sql <- coordination_sql(sql, GAME_ID)
+  if (length(p)) dbGetQuery(db(), sql, params=p) else dbGetQuery(db(), sql)
+}
+x <- function(sql, p=list()) {
+  sql <- coordination_sql(sql, GAME_ID)
+  if (length(p)) dbExecute(db(), sql, params=p) else dbExecute(db(), sql)
+}
 `%||%` <- function(a,b) if (is.null(a) || !length(a) || is.na(a[1])) b else a
 key <- function(course, section) paste0(tolower(trimws(course)), "::", tolower(trimws(section)))
 
@@ -64,7 +78,7 @@ server <- function(input, output, session) {
     if(!length(hit)) return(FALSE)
     rv$course <- e$course[hit[1]]; rv$section <- e$section[hit[1]]; TRUE
   }
-  current_game_state <- function() price_war_game_state(q, rv$course, rv$section)
+  current_game_state <- function() price_war_game_state(q, rv$course, rv$section, GAME_ID)
   # Like Bonus Pot's olig_poll: student input depends only on game state. A
   # classmate's submission does not touch price_war_rounds and cannot reset it.
   game_poll <- reactivePoll(1500, session,
@@ -119,13 +133,13 @@ req(rv$admin, !rv$impersonating,nzchar(rv$course),nzchar(rv$section))
     vals <- as.numeric(c(input$scale,input$hh_a,input$hh_b,input$hl_a,input$hl_b,input$lh_a,input$lh_b,input$ll_a,input$ll_b))
     if(any(!is.finite(vals))) return()
     x("INSERT INTO price_war_rounds(course,section,round,status,pd_scale,hh_a,hh_b,hl_a,hl_b,lh_a,lh_b,ll_a,ll_b,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(course,section,round) DO UPDATE SET status=excluded.status,pd_scale=excluded.pd_scale,hh_a=excluded.hh_a,hh_b=excluded.hh_b,hl_a=excluded.hl_a,hl_b=excluded.hl_b,lh_a=excluded.lh_a,lh_b=excluded.lh_b,ll_a=excluded.ll_a,ll_b=excluded.ll_b,updated_at=CURRENT_TIMESTAMP;",as.list(c(rv$course,rv$section,as.integer(input$round),input$status,vals)))
-    showNotification("Price War round saved.")
+    showNotification(paste(GAME_TITLE, "round saved."))
   })
   # The moves are price_war_play() and price_war_withdraw(); these pass them
   # the signed-in player and show the answer.
   save_player_choice <- function(action) {
     req(logged_in())
-    message <- price_war_play(q, x, rv$course, rv$section, rv$player_user, rv$player_name, action)
+    message <- price_war_play(q, x, rv$course, rv$section, rv$player_user, rv$player_name, action, GAME_ID)
     if (is.null(message)) return()
     rv$my_submission_version <- rv$my_submission_version + 1L
     showNotification(message)
@@ -134,7 +148,7 @@ req(rv$admin, !rv$impersonating,nzchar(rv$course),nzchar(rv$section))
   observeEvent(input$play_low, save_player_choice("Low"))
   observeEvent(input$withdraw, {
     req(logged_in())
-    message <- price_war_withdraw(q, x, rv$course, rv$section, rv$player_user)
+    message <- price_war_withdraw(q, x, rv$course, rv$section, rv$player_user, GAME_ID)
     if (is.null(message)) return()
     rv$my_submission_version <- rv$my_submission_version + 1L
     showNotification(message)
@@ -145,17 +159,19 @@ req(rv$admin, !rv$impersonating,nzchar(rv$course),nzchar(rv$section))
     if(!nrow(r)||r$status[1]!="revealed") return()
     s <- q("SELECT * FROM price_war_submissions WHERE course=? AND section=? AND round=? ORDER BY submitted_at,user_id;",list(rv$course,rv$section,r$round[1]))
     if(nrow(s)<2)return();s<-s[seq_len(nrow(s)-nrow(s)%%2),]
-    for(i in seq(1,nrow(s),by=2)){a<-s$action[i];b<-s$action[i+1];pay<-if(a=="High"&&b=="High")c(r$hh_a[1],r$hh_b[1])else if(a=="High")c(r$hl_a[1],r$hl_b[1])else if(b=="High")c(r$lh_a[1],r$lh_b[1])else c(r$ll_a[1],r$ll_b[1]);for(j in 0:1){amt<-round(pay[j+1]*r$pd_scale[1]*2)/2;if(amt>0){n<-x("INSERT OR IGNORE INTO price_war_payouts(course,section,round,user_id,payout) VALUES(?,?,?,?,?);",list(rv$course,rv$section,r$round[1],s$user_id[i+j],amt));if(n==1)x("INSERT INTO token_ledger(user_id,display_name,source_type,source_id,amount,earning,note) VALUES(?,?,?,?,?,1,?);",list(s$user_id[i+j],s$display_name[i+j],"price_war_payout",r$round[1],amt,paste("Price War",rv$course,rv$section,"round",r$round[1])))}}}
-    showNotification("Price War payouts applied once.")
+    DBI::dbWithTransaction(db(), {
+    for(i in seq(1,nrow(s),by=2)){a<-s$action[i];b<-s$action[i+1];pay<-if(a=="High"&&b=="High")c(r$hh_a[1],r$hh_b[1])else if(a=="High")c(r$hl_a[1],r$hl_b[1])else if(b=="High")c(r$lh_a[1],r$lh_b[1])else c(r$ll_a[1],r$ll_b[1]);for(j in 0:1){amt<-round(pay[j+1]*r$pd_scale[1]*2)/2;if(amt>0){n<-x("INSERT OR IGNORE INTO price_war_payouts(course,section,round,user_id,payout) VALUES(?,?,?,?,?);",list(rv$course,rv$section,r$round[1],s$user_id[i+j],amt));if(n==1)x("INSERT INTO token_ledger(user_id,display_name,source_type,source_id,amount,earning,note) VALUES(?,?,?,?,?,1,?);",list(s$user_id[i+j],s$display_name[i+j],paste0(GAME_ID, "_payout"),r$round[1],amt,paste(GAME_TITLE,rv$course,rv$section,"round",r$round[1])))}}}
+    })
+    showNotification(paste(GAME_TITLE, "payouts applied once."))
   })
 
   output$play_ui <- renderUI({
     state <- game_poll(); r <- state$round
-    if (!state$active) return(div(class="card muted","No Price War round is active for this class / section."))
-    if (!nrow(r)) return(div(class="card muted","Your instructor has not set up a Price War round yet."))
+    if (!state$active) return(div(class="card muted",paste("No", GAME_TITLE, "round is active for this class / section.")))
+    if (!nrow(r)) return(div(class="card muted",paste("Your instructor has not set up a", GAME_TITLE, "round yet.")))
     saved <- my_submission()
-    status_message <- if (nzchar(saved)) paste0("You have played ", saved, ".") else "You have not yet played."
-    div(class="card",h3(paste("Round",r$round[1])),p(class=if(r$status[1]=="open")"live" else "muted",toupper(r$status[1])),p(class=if(nzchar(saved))"live" else "muted",status_message),if(r$status[1]=="open")tagList(p("Choose, change, or withdraw your price. Your choice is paired with another student after the round closes."),div(class="btn-group",role="group",actionButton("play_high","High",class="btn-primary"),actionButton("play_low","Low",class="btn-warning"),actionButton("withdraw","Withdraw",class="btn-danger"))) else p("Choices are no longer being accepted."))
+    status_message <- if (nzchar(saved)) paste0("You have played ", choice_label(saved), ".") else "You have not yet played."
+    div(class="card",h3(paste("Round",r$round[1])),p(class=if(r$status[1]=="open")"live" else "muted",toupper(r$status[1])),p(class=if(nzchar(saved))"live" else "muted",status_message),if(r$status[1]=="open")tagList(p(GAME_PROMPT),div(class="btn-group",role="group",actionButton("play_high",choice_label("High"),class="btn-primary"),actionButton("play_low",choice_label("Low"),class="btn-warning"),actionButton("withdraw","Withdraw",class="btn-danger"))) else p("Choices are no longer being accepted."))
   })
   output$results_ui <- renderUI({
     state <- game_poll(); r <- state$round
@@ -164,12 +180,12 @@ req(rv$admin, !rv$impersonating,nzchar(rv$course),nzchar(rv$section))
       return(div(class="card muted", h3(paste("Round", r$round[1], "results")),
                  p("Choices and pair counts are sealed until the instructor reveals the round.")))
     counts <- submission_poll()
-    div(class="card",h3(paste("Round",r$round[1],"pair counts")),p("The first choice in each label is Player A; the second is Player B."),fluidRow(lapply(seq_len(nrow(counts)), function(i) column(3,div(class="card",style="text-align:center;margin:.25rem 0;",h4(counts$pair[i]),div(style="font-size:2em;font-weight:700;",counts$count[i]))))))
+    div(class="card",h3(paste("Round",r$round[1],"pair counts")),p("The first choice in each label is Player A; the second is Player B."),fluidRow(lapply(seq_len(nrow(counts)), function(i) column(3,div(class="card",style="text-align:center;margin:.25rem 0;",h4(pair_labels(counts$pair[i])),div(style="font-size:2em;font-weight:700;",counts$count[i]))))))
   })
   output$settings_ui <- renderUI({
     req(rv$admin, !rv$impersonating)
     r <- game_poll()$round
-    div(class="card",h3("Round settings"),p("These controls are visible only to instructors."),numericInput("round","Round",value=if(nrow(r))r$round[1]else 1,min=1),selectInput("status","Status",c("pending","open","closed","revealed"),selected=if(nrow(r))r$status[1]else"pending"),numericInput("scale","Tokens per payoff point",value=if(nrow(r))r$pd_scale[1]else .1),fluidRow(column(6,numericInput("hh_a","High / High: A",value=if(nrow(r))r$hh_a[1]else 3),numericInput("hl_a","High / Low: A",value=if(nrow(r))r$hl_a[1]else 0),numericInput("lh_a","Low / High: A",value=if(nrow(r))r$lh_a[1]else 5),numericInput("ll_a","Low / Low: A",value=if(nrow(r))r$ll_a[1]else 1)),column(6,numericInput("hh_b","High / High: B",value=if(nrow(r))r$hh_b[1]else 3),numericInput("hl_b","High / Low: B",value=if(nrow(r))r$hl_b[1]else 5),numericInput("lh_b","Low / High: B",value=if(nrow(r))r$lh_b[1]else 0),numericInput("ll_b","Low / Low: B",value=if(nrow(r))r$ll_b[1]else 1))),actionButton("save_round","Save round",class="btn-primary"),actionButton("payout","Apply revealed payouts",class="btn-success"),tags$hr(),uiOutput("settings_diagnostics"))
+    div(class="card",h3("Round settings"),p("These controls are visible only to instructors."),numericInput("round","Round",value=if(nrow(r))r$round[1]else 1,min=1),selectInput("status","Status",c("pending","open","closed","revealed"),selected=if(nrow(r))r$status[1]else"pending"),numericInput("scale","Tokens per payoff point",value=if(nrow(r))r$pd_scale[1]else .1),fluidRow(column(6,numericInput("hh_a",paste0(choice_label("High"), " / ", choice_label("High"), ": A"),value=if(nrow(r))r$hh_a[1]else 3),numericInput("hl_a",paste0(choice_label("High"), " / ", choice_label("Low"), ": A"),value=if(nrow(r))r$hl_a[1]else 0),numericInput("lh_a",paste0(choice_label("Low"), " / ", choice_label("High"), ": A"),value=if(nrow(r))r$lh_a[1]else 5),numericInput("ll_a",paste0(choice_label("Low"), " / ", choice_label("Low"), ": A"),value=if(nrow(r))r$ll_a[1]else 1)),column(6,numericInput("hh_b",paste0(choice_label("High"), " / ", choice_label("High"), ": B"),value=if(nrow(r))r$hh_b[1]else 3),numericInput("hl_b",paste0(choice_label("High"), " / ", choice_label("Low"), ": B"),value=if(nrow(r))r$hl_b[1]else 5),numericInput("lh_b",paste0(choice_label("Low"), " / ", choice_label("High"), ": B"),value=if(nrow(r))r$lh_b[1]else 0),numericInput("ll_b",paste0(choice_label("Low"), " / ", choice_label("Low"), ": B"),value=if(nrow(r))r$ll_b[1]else 1))),actionButton("save_round","Save round",class="btn-primary"),actionButton("payout","Apply revealed payouts",class="btn-success"),tags$hr(),uiOutput("settings_diagnostics"))
   })
   output$settings_diagnostics <- renderUI({
     req(rv$admin)
@@ -181,17 +197,17 @@ req(rv$admin, !rv$impersonating,nzchar(rv$course),nzchar(rv$section))
     tagList(
       h4("Live submission diagnostic"),
       p(sprintf("%d submitted choice(s): %d complete pair(s), %d waiting for a partner.", nrow(entries), paired, nrow(entries) - paired)),
-      fluidRow(lapply(seq_len(nrow(counts)), function(i) column(3,div(class="card",style="text-align:center;margin:.25rem 0;",strong(counts$pair[i]),div(style="font-size:1.5em;font-weight:700;",counts$count[i]))))),
-      if (nrow(entries)) tags$table(class="table table-condensed",tags$thead(tags$tr(tags$th("Student"),tags$th("Choice"),tags$th("Submitted"))),tags$tbody(lapply(seq_len(nrow(entries)),function(i) tags$tr(tags$td(entries$display_name[i] %||% "Student"),tags$td(entries$action[i]),tags$td(entries$submitted_at[i]))))) else p(class="muted", "No entries yet.")
+      fluidRow(lapply(seq_len(nrow(counts)), function(i) column(3,div(class="card",style="text-align:center;margin:.25rem 0;",strong(pair_labels(counts$pair[i])),div(style="font-size:1.5em;font-weight:700;",counts$count[i]))))),
+      if (nrow(entries)) tags$table(class="table table-condensed",tags$thead(tags$tr(tags$th("Student"),tags$th("Choice"),tags$th("Submitted"))),tags$tbody(lapply(seq_len(nrow(entries)),function(i) tags$tr(tags$td(entries$display_name[i] %||% "Student"),tags$td(choice_label(entries$action[i])),tags$td(entries$submitted_at[i]))))) else p(class="muted", "No entries yet.")
     )
   })
   output$page <- renderUI({
-    if(!logged_in()) return(div(class="login-page",div(class="login-card",div(class="login-logo","🎓 Price War"),div(class="login-tagline",if(GOOGLE_AUTH_ENABLED)"Sign in with your school Google account." else "Log in with your Class Job Market credentials."),if(!is.null(rv$message))p(style="color:#951829",rv$message),if(GOOGLE_AUTH_ENABLED)tags$a(href="/auth/login?return_to=%2Fprice-war%2F",class="btn-google","Sign in with Google"),if(GOOGLE_AUTH_ENABLED)tags$details(class="admin-login-toggle",tags$summary("Sign in with password"),textInput("login_user",NULL,placeholder="Username"),passwordInput("login_pw",NULL,placeholder="Password"),actionButton("login_btn","Sign In →",class="btn btn-primary btn-block"))else tagList(textInput("login_user",NULL,placeholder="Username"),passwordInput("login_pw",NULL,placeholder="Password"),actionButton("login_btn","Sign In →",class="btn btn-primary btn-block")))))
+    if(!logged_in()) return(div(class="login-page",div(class="login-card",div(class="login-logo",paste("🎓", GAME_TITLE)),div(class="login-tagline",if(GOOGLE_AUTH_ENABLED)"Sign in with your school Google account." else "Log in with your Class Job Market credentials."),if(!is.null(rv$message))p(style="color:#951829",rv$message),if(GOOGLE_AUTH_ENABLED)tags$a(href=paste0("/auth/login?return_to=", utils::URLencode(GAME_ROUTE, reserved = TRUE)),class="btn-google","Sign in with Google"),if(GOOGLE_AUTH_ENABLED)tags$details(class="admin-login-toggle",tags$summary("Sign in with password"),textInput("login_user",NULL,placeholder="Username"),passwordInput("login_pw",NULL,placeholder="Password"),actionButton("login_btn","Sign In →",class="btn btn-primary btn-block"))else tagList(textInput("login_user",NULL,placeholder="Username"),passwordInput("login_pw",NULL,placeholder="Password"),actionButton("login_btn","Sign In →",class="btn btn-primary btn-block")))))
     e <- environments(); courses <- unique(as.character(e$course)); course <- if(rv$course%in%courses)rv$course else courses[1]; sections <- unique(as.character(e$section[tolower(e$course)==tolower(course)])); section <- if(rv$section%in%sections)rv$section else sections[1]
     tabs <- list(tabPanel("Play",uiOutput("play_ui")),tabPanel("Results",uiOutput("results_ui")))
     if(rv$admin && !rv$impersonating) tabs <- c(tabs,list(tabPanel("Settings",uiOutput("settings_ui"))))
-    header <- if (requested_embed()$embedded) NULL else div(class="pw-header",div(class="pw-header-title","🎓 Classroom Economy · Price War"),span(class="pw-header-name",rv$name),if(nrow(e)>1L)div(class="pw-env-picker",div(tags$label("Class"),selectInput("environment_course_sel",NULL,choices=courses,selected=course,width="100%")),div(tags$label("Section"),selectInput("environment_section_sel",NULL,choices=sections,selected=section,width="100%"))) else span(class="pw-env-single",paste(course,"·",section)))
-    tagList(header,div(class="pw",div(class="card",h2("Price War"),p("A High/Low-price Prisoner's-Dilemma game."),if(rv$impersonating)div(class="alert alert-info",paste("Viewing as",rv$player_name,"(student view)."))),do.call(tabsetPanel,c(list(id="price_war_tab"),tabs))))
+    header <- if (requested_embed()$embedded) NULL else div(class="pw-header",div(class="pw-header-title",paste("🎓 Classroom Economy ·", GAME_TITLE)),span(class="pw-header-name",rv$name),if(nrow(e)>1L)div(class="pw-env-picker",div(tags$label("Class"),selectInput("environment_course_sel",NULL,choices=courses,selected=course,width="100%")),div(tags$label("Section"),selectInput("environment_section_sel",NULL,choices=sections,selected=section,width="100%"))) else span(class="pw-env-single",paste(course,"·",section)))
+    tagList(header,div(class="pw",div(class="card",h2(GAME_TITLE),p(GAME_PROMPT),if(rv$impersonating)div(class="alert alert-info",paste("Viewing as",rv$player_name,"(student view)."))),do.call(tabsetPanel,c(list(id="price_war_tab"),tabs))))
   })
   observeEvent(input$environment_course_sel,{e<-environments();course<-input$environment_course_sel%||%"";rows<-e[tolower(e$course)==tolower(course),,drop=FALSE];if(nrow(rows))choose_env(course,rows$section[1])},ignoreInit=TRUE)
   observeEvent(input$environment_section_sel,{choose_env(input$environment_course_sel%||%rv$course,input$environment_section_sel%||%"")},ignoreInit=TRUE)

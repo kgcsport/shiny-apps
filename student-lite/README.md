@@ -103,11 +103,20 @@ Measured locally on test data (2026-12-03): 4 to 33 ms per request; memory
 settles at about 174 MB and stays flat over 4,000 requests.
 
 - **Games** (`GET /api/games`) shows the class's active game. Students can play
-  live Price War and Risk & Insurance directly on the Games tab. Insurance
-  choices use the same validation and SQLite rows as the Shiny game
-  (`POST /api/risk-insurance`). Instructors run and settle rounds in Shiny,
-  and students see their own outcome after reveal. The class results explorer
-  opens in Shiny.
+  live Price War, Prisoner's Dilemma, Bonus Pot and Risk & Insurance on the Games
+  tab. Instructors run rounds and apply payouts in the corresponding Shiny app.
+- **Bonus Pot** (`POST /api/bonus-pot`) supports contributions, reset-to-zero,
+  Club Choice and results after reveal. Save the round with an explicit course
+  and section in Bonus Pot's Admin tab before opening Student Lite. Existing
+  round and section numbers with established ownership cannot be reassigned to
+  another course. Start a fresh round number if legacy records mix courses.
+- **Prisoner's Dilemma** (`POST /api/prisoners-dilemma`) uses Cooperate and Defect.
+  Open its Settings at `/prisoners-dilemma/`. The payoff matrix and pairing
+  rules are shared with Price War, and the two games keep separate round,
+  submission and payout records.
+- **Risk & Insurance** (`POST /api/risk-insurance`) uses the same choice validation
+  and SQLite records as the Shiny game. Students see their outcome after reveal
+  and can open the class results explorer in Shiny.
 - **Airplanes and Tax Incidence** open browser activities under
   `/student-lite/activities/`. These pages use the same assets as the
   lightweight Worker and make no server calls during play. Airplanes keeps

@@ -17,6 +17,7 @@ export function safeShinyReturnPath(value, shinyBaseUrl) {
     if (requestedPath === REVIEW_QUIZ_PATH.replace(/\/$/, '')) return REVIEW_QUIZ_PATH;
     if (requestedPath === BONUS_POT_PATH.replace(/\/$/, "")) return BONUS_POT_PATH;
     if (requestedPath === STUDENT_LITE_PATH.replace(/\/$/, "")) return STUDENT_LITE_PATH;
+    if (requestedPath === '/prisoners-dilemma') return '/prisoners-dilemma/';
     if (requestedPath !== appPath) return SHINY_APP_PATH;
     return requested.searchParams.get('view') === 'cold-call-slide'
       ? `${SHINY_APP_PATH}?view=cold-call-slide`

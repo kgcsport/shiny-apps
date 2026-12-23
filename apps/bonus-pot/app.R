@@ -65,6 +65,7 @@ if (!length(shared_sqlite)) {
 shared_sqlite <- shared_sqlite[[1]]
 source(shared_sqlite)
 source(file.path(dirname(shared_sqlite), "demo_login.R"))
+source(file.path(dirname(shared_sqlite), "bonus_pot.R"), local = TRUE)
 GOOGLE_AUTH_ENABLED <- nzchar(Sys.getenv("GOOGLE_CLIENT_ID", "")) && nzchar(Sys.getenv("GOOGLE_CLIENT_SECRET", "")) && nzchar(Sys.getenv("SHINY_APP_URL", ""))
 
 `%||%` <- function(a, b) if (!is.null(a) && !is.na(a) && nzchar(as.character(a))) a else b
@@ -83,6 +84,9 @@ logf("DB_PATH:", DB_PATH)
 
 conn <- NULL
 get_con <- function() {
+  domain <- shiny::getDefaultReactiveDomain()
+  if (!is.null(domain) && is.function(domain$userData$bonus_pot_connection))
+    return(domain$userData$bonus_pot_connection())
   if (is.null(conn) || !DBI::dbIsValid(conn)) {
     conn <<- connect_sqlite(DB_PATH)
   }
@@ -96,6 +100,7 @@ db_query <- function(sql, params = NULL) DBI::dbGetQuery(get_con(), sql, params 
 # does not create a second set of tables or defaults when launched directly.
 init_olig <- function() invisible(TRUE)
 init_olig()
+bonus_owner_schema(get_con())
 # Class Job Market owns the shared schema, but this idempotent migration lets
 # a direct Bonus Pot visit work immediately after deployment as well.
 ensure_olig_column <- function(name, definition) {
@@ -134,7 +139,7 @@ touch_olig <- function() db_exec("UPDATE olig_settings SET updated_at=CURRENT_TI
 get_olig <- function() db_query("SELECT * FROM olig_settings WHERE id=1;")
 
 round_to_half <- function(x) round(x * 2) / 2
-round_token_cents <- function(x) round(as.numeric(x) + 1e-9, 2)
+round_token_cents <- function(x) bonus_round_cents(x)
 fmt_token_cents <- function(x) sub("\\.?0+$", "", sprintf("%.2f", round_token_cents(x)))
 
 # Current section id stored in settings (empty string = none selected)
@@ -169,7 +174,10 @@ sections_choices <- function() {
 # Enrolled count for a section from the users table; NA if not found
 section_class_size <- function(section_id) {
   if (!nzchar(section_id %||% "")) return(NA_integer_)
-  x <- db_query("SELECT COUNT(*) AS n FROM users WHERE section=? AND COALESCE(active,1)=1;", list(section_id))
+  current <- get_olig()
+  owner <- bonus_owner(db_query, current$current_round[1], section_id)
+  x <- if (nzchar(owner)) data.frame(n = nrow(bonus_enrolled(db_query, owner, section_id))) else
+    db_query("SELECT COUNT(*) AS n FROM users WHERE section=? AND COALESCE(active,1)=1;", list(section_id))
   cs <- suppressWarnings(as.integer(x$n[1]))
   if (is.na(cs) || cs <= 0) NA_integer_ else cs
 }
@@ -373,7 +381,7 @@ bonus_shares <- function(olig, subs) {
   cs <- if (identical(mode, "section")) section_class_size(olig_section(olig)) else NA_integer_
   n_denom <- if (identical(mode, "threshold")) sum(subs$eligible) else if (!is.na(cs)) cs else nrow(subs)
   denom_source <- if (identical(mode, "threshold")) sprintf("submitters at or above %.1f tokens (%d)", threshold, n_denom) else if (!is.na(cs)) sprintf("section class size (%d enrolled)", cs) else sprintf("submitter count (%d)", nrow(subs))
-  share <- if (n_denom > 0) pot / n_denom else 0
+  share <- bonus_share_terms(olig, subs$contribute, cs)$share
   subs %>% mutate(total_contrib=total, pot_total=pot, n_denom=n_denom, denom_source=denom_source, share_each=share)
 }
 
@@ -459,9 +467,7 @@ apply_payouts <- function(round, game) {
     if (!mode %in% c("section", "submitters", "threshold")) {
       mode <- if (isTRUE(as.integer(olig$use_section_size[1] %||% 1L) == 1L)) "section" else "submitters"
     }
-    recipients <- if (identical(mode, "threshold")) shares %>% filter(eligible) %>% distinct(user_id) else if (identical(mode, "section") && !is.na(section_class_size(sec))) db_query(
-      "SELECT user_id FROM users WHERE section=? AND COALESCE(active,1)=1 AND COALESCE(is_admin,0)=0 AND COALESCE(is_demo,0)=0;", list(sec)
-    ) else tibble(user_id=unique(as.character(subs$user_id)))
+    recipients <- if (identical(mode, "threshold")) shares %>% filter(eligible) %>% distinct(user_id) else if (identical(mode, "section") && !is.na(section_class_size(sec))) bonus_enrolled(db_query, bonus_owner(db_query, round, sec), sec) else tibble(user_id=unique(as.character(subs$user_id)))
     if (!nrow(recipients) && !identical(mode, "threshold")) recipients <- tibble(user_id=unique(as.character(subs$user_id)))
     if (!nrow(recipients)) return(list(ok=FALSE, msg="No student met the selected contribution threshold."))
     payouts <- recipients %>% mutate(payout=round_to_half(shares$share_each[1]))
@@ -471,7 +477,7 @@ apply_payouts <- function(round, game) {
       if (!is.finite(pay) || pay <= 0) next
       db_exec(
         "INSERT INTO token_ledger(user_id, display_name, source_type, source_id, amount, earning, note)
-         SELECT user_id, display_name, ?, 'coordination_grant', ?, 1, ?
+         SELECT user_id, display_name, 'coordination_grant', ?, ?, 1, ?
          FROM users WHERE user_id=?;",
         list(as.integer(round), pay,
              sprintf("coordination_bonus_share round=%d section=%s denom=%s", round, sec, denom_source),
@@ -499,7 +505,7 @@ apply_payouts <- function(round, game) {
       if (!is.finite(p) || p <= 0) next
       db_exec(
         "INSERT INTO token_ledger(user_id, display_name, source_type, source_id, amount, earning, note)
-         SELECT user_id, display_name, ?, 'coordination_grant', ?, 1, ?
+         SELECT user_id, display_name, 'coordination_grant', ?, ?, 1, ?
          FROM users WHERE user_id=?;",
         list(as.integer(round), p,
              sprintf("coordination_pd_payout round=%d section=%s", round, sec),
@@ -521,7 +527,7 @@ apply_payouts <- function(round, game) {
 
 # Debit bonus contributions that haven't been charged yet (idempotent).
 # Called when admin closes the round. Returns count of new debits posted.
-debit_pending_contributions <- function(round, sec) {
+debit_pending_contributions <- function(round, sec, db_query, db_exec) {
   subs <- db_query(
     "SELECT * FROM olig_submissions WHERE round=? AND game='bonus' AND (section=? OR section IS NULL);",
     list(as.integer(round), sec)
@@ -539,7 +545,7 @@ debit_pending_contributions <- function(round, sec) {
     if (as.integer(already) > 0) next
     db_exec(
       "INSERT INTO token_ledger(user_id, display_name, source_type, source_id, amount, earning, note)
-       SELECT user_id, display_name, ?, 'coordination_contrib', ?, 0, ?
+       SELECT user_id, display_name, 'coordination_contrib', ?, ?, 0, ?
        FROM users WHERE user_id=?;",
       list(as.integer(round), -c_val,
            sprintf("coordination_bonus_contribution round=%d section=%s", as.integer(round), sec),
@@ -723,6 +729,8 @@ server <- function(input, output, session) {
   db_exec  <- dm$db_exec
   db_query <- dm$db_query
   .is_demo <- dm$is_demo
+  if (.is_demo) bonus_owner_schema(dm$get_con())
+  session$userData$bonus_pot_connection <- dm$get_con()
 
   rv <- reactiveValues(authed = FALSE, user = NULL, name = NULL, is_admin = FALSE,
                        home_course = "", home_section = "", active_course = "", active_section = "", environment_ver = 0L,
@@ -867,7 +875,14 @@ server <- function(input, output, session) {
     switch_bonus_environment(input$environment_course_sel %||% rv$active_course,
                              input$environment_section_sel %||% "")
   }, ignoreInit=TRUE)
+  bonus_round_in_selected_course <- function(o) {
+    if (!nrow(o)) return(FALSE)
+    owner <- bonus_owner(db_query, o$current_round[1], olig_section(o))
+    !nzchar(owner) || (identical(owner, bonus_scope_key(rv$active_course)) &&
+      identical(bonus_scope_key(olig_section(o)), bonus_scope_key(rv$active_section)))
+  }
   bonus_game_in_selected_environment <- function(o) {
+    if (!bonus_round_in_selected_course(o)) return(FALSE)
     selected <- trimws(as.character(rv$active_section %||% ""))
     live <- trimws(olig_section(o))
     if (nzchar(live) && !identical(norm_key(selected), norm_key(live))) return(FALSE)
@@ -1023,81 +1038,28 @@ server <- function(input, output, session) {
     showNotification("Choice saved. You can change it until the round closes.", type = "message")
   })
 
-  observeEvent(input$submit_bonus, {
-    req(authed())
-    o   <- get_olig()
-    if (!identical(GAME_MODE, "bonus") || (!is_admin() && !bonus_game_in_selected_environment(o))) { showNotification("Bonus Pot is not active in the selected class section.", type="error"); return() }
-    sec <- olig_section(o)
-
-    if (as.character(o$round_status[1]) != "open") {
-      showNotification("Round is not open for submissions.", type = "error"); return()
-    }
-    if (as.character(o$current_game[1]) != "bonus") {
-      showNotification("Current game is not Bonus Pot.", type = "error"); return()
-    }
-
-    c_val <- round_token_cents(input$bonus_c %||% 0)
-    if (!is.finite(c_val) || c_val < 0) c_val <- 0
-    bal <- token_balance(user_id())
-    if (c_val > bal + 1e-9) {
-      showNotification("Not enough participation tokens.", type = "error"); return()
-    }
-    cap <- as.numeric(o$contrib_cap[1] %||% 0)
-    if (is.finite(cap) && cap > 0 && c_val > cap + 1e-9) {
-      showNotification(sprintf("Contribution exceeds the cap of %.1f participation tokens.", cap), type = "error"); return()
-    }
-
-    # Upsert -- no debit yet; debit happens when admin closes the round.
-    # Do NOT call touch_olig() -- that would fire olig_poll for every connected
-    # client and bounce all their sliders back to 0.
-    db_exec(
-      "INSERT OR REPLACE INTO olig_submissions(round, user_id, display_name, game, action, contribute, section)
-       VALUES(?, ?, ?, 'bonus', NULL, ?, ?);",
-      list(as.integer(o$current_round[1]), as.character(user_id()),
-           as.character(name()), c_val, sec)
-    )
-    showNotification(
-      sprintf("Saved %s participation token(s) as your contribution. You can replace or reset it until the round closes.", fmt_token_cents(c_val)),
-      type = "message"
-    )
-  })
-
-  observeEvent(input$submit_club, {
-    req(authed()); o <- get_olig(); sec <- olig_section(o)
-    if (!identical(GAME_MODE,"bonus") || !bonus_game_in_selected_environment(o) || as.character(o$round_status[1])!="open" || !identical(as.character(o$pool_structure[1] %||% ""),"club_choice")) { showNotification("Club Choice is not open for this section.",type="error");return() }
-    club <- input$club_choice %||% ""; contribution <- round_token_cents(input$club_contribution %||% NA_real_); entry <- if(identical(club,"commitment")) max(0,as.numeric(o$commitment_entry_cost[1] %||% 3)) else 0
-    if(!club %in% c("open","commitment","exit") || (!isTRUE(as.integer(o$allow_exit[1] %||% 1L)==1L) && identical(club,"exit")) || !is.finite(contribution) || contribution<0 || (identical(club,"exit") && contribution!=0) || (identical(club,"commitment") && contribution < max(0,as.numeric(o$commitment_min_contribution[1] %||% 0)))) { showNotification("Choose a permitted club and valid contribution.",type="error");return() }
-    starting <- token_balance(user_id()); if(entry+contribution > starting+1e-9){showNotification("Membership contribution plus contribution exceeds your private token balance.",type="error");return()}
-    db_exec("INSERT INTO olig_submissions(round,user_id,display_name,game,action,contribute,section,club_choice,entry_cost,starting_balance) VALUES(?,?,?,'bonus',NULL,?,?,?,?,?) ON CONFLICT(round,user_id) DO UPDATE SET display_name=excluded.display_name,contribute=excluded.contribute,section=excluded.section,club_choice=excluded.club_choice,entry_cost=excluded.entry_cost,starting_balance=excluded.starting_balance,created_at=CURRENT_TIMESTAMP;",list(as.integer(o$current_round[1]),as.character(user_id()),as.character(name()),contribution,sec,club,entry,starting))
-    showNotification("Club choice saved. It is final when the round closes.",type="message")
-  })
-
+  save_bonus_choice <- function(contribution, club = NULL) {
+    req(authed(), identical(GAME_MODE, "bonus"))
+    round <- olig_poll()
+    result <- bonus_save_choice(dm$get_con(), rv$active_course, rv$active_section, user_id(), name(),
+                                round$current_round[1], contribution, club, require_owner = FALSE,
+                                allow_other_game = is_admin() && is.null(club))
+    showNotification(result$message, type = if (result$ok) "message" else "error")
+    result$ok
+  }
+  observeEvent(input$submit_bonus, save_bonus_choice(input$bonus_c %||% 0))
+  observeEvent(input$submit_club, save_bonus_choice(input$club_contribution, input$club_choice))
   observeEvent(input$reset_bonus, {
-    req(authed())
-    o <- get_olig()
-    if (!identical(GAME_MODE, "bonus") || (!is_admin() && !bonus_game_in_selected_environment(o))) {
-      showNotification("Bonus Pot is not active in the selected class section.", type="error")
-      return()
+    if (save_bonus_choice(0)) {
+      updateNumericInput(session, "bonus_c", value = 0)
+      showNotification("Contribution reset to 0. You can still replace it until the round closes.")
     }
-    if (as.character(o$round_status[1]) != "open" ||
-        as.character(o$current_game[1]) != "bonus") {
-      showNotification("This Bonus Pot round is not open for changes.", type="error")
-      return()
-    }
-    sec <- olig_section(o)
-    db_exec(
-      "INSERT OR REPLACE INTO olig_submissions(round, user_id, display_name, game, action, contribute, section)
-       VALUES(?, ?, ?, 'bonus', NULL, 0, ?);",
-      list(as.integer(o$current_round[1]), as.character(user_id()),
-           as.character(name()), sec)
-    )
-    updateNumericInput(session, "bonus_c", value=0)
-    showNotification("Contribution reset to 0. You can still replace it until the round closes.", type="message")
   })
 
   output$student_result <- renderUI({
     req(authed())
     st <- subs_poll(); o <- st$olig; subs <- st$subs
+    req(bonus_round_in_selected_course(o))
     status <- as.character(o$round_status[1])
     game   <- as.character(o$current_game[1])
 
@@ -1160,6 +1122,7 @@ server <- function(input, output, session) {
   output$public_contribution_list <- renderUI({
     req(authed())
     st <- subs_poll(); o <- st$olig
+    req(bonus_round_in_selected_course(o))
     visible <- isTRUE(as.integer(o$show_contributions[1] %||% 0L) == 1L)
     if (!visible || !identical(as.character(o$round_status[1] %||% ""), "revealed") ||
         !identical(as.character(o$current_game[1] %||% ""), "bonus")) return(NULL)
@@ -1192,6 +1155,7 @@ server <- function(input, output, session) {
   output$projector_ui <- renderUI({
     req(authed())
     st       <- subs_poll(); o <- st$olig; subs <- st$subs; sec <- st$section
+    req(bonus_round_in_selected_course(o))
     r        <- as.integer(o$current_round[1])
     cur_game <- as.character(o$current_game[1])
     status   <- as.character(o$round_status[1])
@@ -1245,6 +1209,7 @@ server <- function(input, output, session) {
 
   output$club_choice_results <- renderTable({
     st<-subs_poll();o<-st$olig; req(identical(as.character(o$pool_structure[1] %||% ""),"club_choice"), identical(as.character(o$round_status[1]),"revealed"))
+    req(bonus_round_in_selected_course(o))
     z<-club_choice_results(club_choice_snapshot(o,as.integer(o$current_round[1]),st$section),st$subs %>% filter(game=="bonus"));
     if (!nrow(z)) return(data.frame(
       Outcome=c("Members","Total contributed","Average contribution","Multiplier","Return per member"),
@@ -1254,6 +1219,7 @@ server <- function(input, output, session) {
 
   output$proj_pd_counts <- renderTable({
     st      <- subs_poll(); o <- st$olig; subs <- st$subs
+    req(bonus_round_in_selected_course(o))
     r       <- as.integer(o$current_round[1])
     pd_subs <- subs %>% filter(round == r, game == "pd")
     if (!nrow(pd_subs)) return(data.frame(Outcome = character(), Count = integer()))
@@ -1270,6 +1236,7 @@ server <- function(input, output, session) {
 
   output$proj_bonus_plot <- renderPlot({
     st <- subs_poll(); o <- st$olig; subs <- st$subs
+    req(bonus_round_in_selected_course(o))
     r  <- as.integer(o$current_round[1])
     bids_visible <- identical(as.character(o$round_status[1] %||% ""), "revealed") ||
       isTRUE(as.integer(o$show_contributions[1] %||% 0L) == 1L)
@@ -1463,6 +1430,7 @@ server <- function(input, output, session) {
   output$admin_live_diagnostics <- renderUI({
     req(authed(), is_admin())
     st <- subs_poll(); o <- st$olig
+    req(bonus_round_in_selected_course(o))
     entries <- st$subs %>% filter(game == "bonus") %>%
       transmute(
         Student=ifelse(!is.na(display_name) & nzchar(trimws(as.character(display_name))), as.character(display_name), as.character(user_id)),
@@ -1526,22 +1494,36 @@ server <- function(input, output, session) {
     cs <- if (identical(denom_mode, "section")) section_class_size(sec) else NA_integer_
     denom_lbl <- if (identical(denom_mode, "threshold")) sprintf("submitters at or above %.1f tokens", denom_threshold) else if (!is.na(cs)) sprintf("section class size (%d)", cs) else "submitter count"
 
-    db_exec(
-      "UPDATE olig_settings SET current_round=?, current_game=?, round_status=?,
-       section=?, use_section_size=?, denominator_mode=?, denominator_threshold=?, show_contributions=?, pool_structure=?,open_multiplier=?,commitment_multiplier=?,commitment_entry_cost=?,commitment_min_contribution=?,allow_exit=?, updated_at=CURRENT_TIMESTAMP WHERE id=1;",
-      list(as.integer(input$adm_round), GAME_DB_VALUE,
-           as.character(input$adm_status), sec, use_sec, denom_mode, denom_threshold,
-           if (isTRUE(input$adm_show_contributions)) 1L else 0L,
-           input$adm_pool_structure %||% "shared_pot", as.numeric(input$adm_open_multiplier %||% input$adm_m),as.numeric(input$adm_commitment_multiplier %||% input$adm_m),as.numeric(input$adm_commitment_entry_cost %||% 3),as.numeric(input$adm_commitment_min_contribution %||% 0),if(isTRUE(input$adm_allow_exit))1L else 0L)
-    )
-    db_exec(
-      "INSERT OR IGNORE INTO olig_rounds(round, game, status) VALUES(?, ?, ?);",
-      list(as.integer(input$adm_round), GAME_DB_VALUE, as.character(input$adm_status))
-    )
-    db_exec(
-      "UPDATE olig_rounds SET game=?, status=? WHERE round=?;",
-      list(GAME_DB_VALUE, as.character(input$adm_status), as.integer(input$adm_round))
-    )
+    round_id <- suppressWarnings(as.integer(input$adm_round %||% NA))
+    req(is.finite(round_id), round_id > 0L)
+    saved <- bonus_transaction(dm$get_con(), function(q, db_exec) {
+      if (!bonus_claim_round(q, db_exec, round_id, course, sec)) return(FALSE)
+      db_exec(
+        "UPDATE olig_settings SET current_round=?, current_game=?, round_status=?,
+         section=?, use_section_size=?, denominator_mode=?, denominator_threshold=?, show_contributions=?, pool_structure=?,open_multiplier=?,commitment_multiplier=?,commitment_entry_cost=?,commitment_min_contribution=?,allow_exit=?, updated_at=CURRENT_TIMESTAMP WHERE id=1;",
+        list(as.integer(input$adm_round), GAME_DB_VALUE,
+             as.character(input$adm_status), sec, use_sec, denom_mode, denom_threshold,
+             if (isTRUE(input$adm_show_contributions)) 1L else 0L,
+             input$adm_pool_structure %||% "shared_pot", as.numeric(input$adm_open_multiplier %||% input$adm_m),as.numeric(input$adm_commitment_multiplier %||% input$adm_m),as.numeric(input$adm_commitment_entry_cost %||% 3),as.numeric(input$adm_commitment_min_contribution %||% 0),if(isTRUE(input$adm_allow_exit))1L else 0L)
+      )
+      db_exec(
+        "INSERT OR IGNORE INTO olig_rounds(round, game, status) VALUES(?, ?, ?);",
+        list(as.integer(input$adm_round), GAME_DB_VALUE, as.character(input$adm_status))
+      )
+      db_exec(
+        "UPDATE olig_rounds SET game=?, status=? WHERE round=?;",
+        list(GAME_DB_VALUE, as.character(input$adm_status), as.integer(input$adm_round))
+      )
+      if (identical(as.character(input$adm_status), "closed") && identical(GAME_DB_VALUE, "bonus")) {
+        if (identical(input$adm_pool_structure %||% "shared_pot", "club_choice")) db_exec("INSERT OR REPLACE INTO bonus_club_round_snapshots(round,section,pool_structure,open_multiplier,commitment_multiplier,commitment_entry_cost,commitment_min_contribution,allow_exit,finalized_at) VALUES(?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP);",list(as.integer(input$adm_round),sec,"club_choice",as.numeric(input$adm_open_multiplier %||% input$adm_m),as.numeric(input$adm_commitment_multiplier %||% input$adm_m),as.numeric(input$adm_commitment_entry_cost %||% 3),as.numeric(input$adm_commitment_min_contribution %||% 0),if(isTRUE(input$adm_allow_exit))1L else 0L))
+        return(debit_pending_contributions(round_id, sec, q, db_exec))
+      }
+      0L
+    })
+    if (identical(saved, FALSE)) {
+      showNotification("That round and section belong to another course or contain ambiguous legacy records. Choose a new round.", type = "error")
+      return()
+    }
     showNotification(
       sprintf("Updated: Round %d | Section '%s' | Denominator: %s | Game: %s | Status: %s.",
               as.integer(input$adm_round),
@@ -1550,24 +1532,14 @@ server <- function(input, output, session) {
       type = "message"
     )
 
-    # When closing a bonus round, debit all pending contributions.
-    if (as.character(input$adm_status) == "closed" &&
-        identical(GAME_DB_VALUE, "bonus")) {
-      if (identical(input$adm_pool_structure %||% "shared_pot", "club_choice")) db_exec("INSERT OR REPLACE INTO bonus_club_round_snapshots(round,section,pool_structure,open_multiplier,commitment_multiplier,commitment_entry_cost,commitment_min_contribution,allow_exit,finalized_at) VALUES(?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP);",list(as.integer(input$adm_round),sec,"club_choice",as.numeric(input$adm_open_multiplier %||% input$adm_m),as.numeric(input$adm_commitment_multiplier %||% input$adm_m),as.numeric(input$adm_commitment_entry_cost %||% 3),as.numeric(input$adm_commitment_min_contribution %||% 0),if(isTRUE(input$adm_allow_exit))1L else 0L))
-      n_debited <- debit_pending_contributions(as.integer(input$adm_round), sec)
-      if (n_debited > 0) {
-        showNotification(
-          sprintf("Debited bonus contributions for %d student(s) in section '%s'.", n_debited, sec),
-          type = "message"
-        )
-      }
-    }
+    if (saved > 0L)
+      showNotification(sprintf("Debited bonus contributions for %d student(s) in section '%s'.", saved, sec))
   })
 
   observeEvent(input$adm_clear, {
     req(is_admin())
     o   <- get_olig()
-    if (!is_admin() && !bonus_game_in_selected_environment(o)) { showNotification("Bonus Pot is not active in the selected class section.", type="error"); return() }
+    if (!bonus_round_in_selected_course(o)) { showNotification("Select the course and section that own this round.", type = "error"); return() }
     r   <- as.integer(o$current_round[1])
     sec <- olig_section(o)
 
@@ -1596,7 +1568,7 @@ server <- function(input, output, session) {
   })
 
   observeEvent(input$adm_save_params, {
-    req(is_admin())
+    req(is_admin(), bonus_round_in_selected_course(get_olig()))
     db_exec("
       UPDATE olig_settings SET
         bonus_multiplier=?, contrib_cap=?,
@@ -1611,6 +1583,7 @@ server <- function(input, output, session) {
   observeEvent(input$adm_payout, {
     req(is_admin())
     o    <- get_olig()
+    req(bonus_round_in_selected_course(o))
     r    <- as.integer(o$current_round[1])
     game <- as.character(o$current_game[1])
     sec  <- olig_section(o)

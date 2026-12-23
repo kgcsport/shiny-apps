@@ -22,7 +22,9 @@ required_hub <- c(
 )
 missing_hub <- required_hub[!vapply(required_hub, grepl, logical(1), x=hub, fixed=TRUE)]
 if (length(missing_hub)) stop("Games navigation is missing: ", paste(missing_hub, collapse=", "))
-if (grepl('list(id = "prisoners_dilemma"', hub, fixed=TRUE)) stop("Price War must replace the duplicate Prisoner's Dilemma catalog entry.")
+if (!grepl('list(id = "prisoners_dilemma"', hub, fixed=TRUE) ||
+    !file.exists(file.path(app_root, "prisoners-dilemma", "app.R")))
+  stop("The classic Prisoner's Dilemma must have an independent route.")
 
 # The tables live in the file the Price War app and the fast page share.
 price <- paste(price, paste(readLines(file.path(app_root, "_shared", "price_war.R"), warn=FALSE), collapse="\n"), sep="\n")
